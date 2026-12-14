@@ -1,0 +1,32 @@
+# Секреты: .env в любой папке (корень, backend/, frontend/), примеры оставляем
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Логи
+logs/
+*.log
+
+# IDE и ОС
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

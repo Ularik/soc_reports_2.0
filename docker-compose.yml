@@ -1,0 +1,40 @@
+# PostgreSQL в контейнер не входит: используется база на хост-машине.
+# Из контейнера хост доступен как host.docker.internal.
+#
+#   docker compose up -d --build
+#   docker compose exec backend alembic upgrade head
+#   docker compose exec backend python -m app.cli createuser admin --staff --name-ru "Иванов И.И."
+
+services:
+  backend:
+    build:
+      context: ./backend
+    env_file:
+      - ./backend/.env
+    environment:
+      # Перекрывает DB_HOST из .env: localhost внутри контейнера — это сам контейнер.
+      # Если в .env задан DATABASE_URL, хост в нём тоже должен быть host.docker.internal.
+      DB_HOST: host.docker.internal
+      LOGS_DIR: /app/logs
+    extra_hosts:
+      # На Linux host.docker.internal сам не появляется (в Docker Desktop он есть всегда)
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./backend/logs:/app/logs
+    ports:
+      # API напрямую (Swagger: http://localhost:8080/api/docs); фронтенд ходит по внутренней сети.
+      # Порт хоста меняется переменной BACKEND_PORT (8000 на Windows часто занят системной службой)
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Прокси /api/* фиксируется при сборке — указываем имя сервиса бэкенда
+        BACKEND_URL: http://backend:8000
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    restart: unless-stopped

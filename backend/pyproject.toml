@@ -1,0 +1,24 @@
+# Только настройки инструментов. Импорты в проекте абсолютные от корня backend/: `from app.models import Report`.
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+# async-тесты без маркеров; один event loop на всю сессию (общий движок БД)
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+
+[tool.ruff]
+line-length = 120
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "TID"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+# папка alembic/ с миграциями — не пакет проекта
+known-third-party = ["alembic"]
