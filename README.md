@@ -13,12 +13,15 @@ frontend/   Next.js 15 (App Router, TypeScript), Chart.js
 
 ### Бэкенд
 
+Настройки — в одном файле `.env` в корне проекта (рядом с `docker-compose.yml`), его читают и compose,
+и бэкенд при локальном запуске.
+
 ```
+copy .env.example .env            # в корне проекта; заполнить SECRET_KEY и DB_* (или DATABASE_URL)
 cd backend
 python -m venv .venv
 .venv\Scripts\activate            # Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env            # заполнить SECRET_KEY и DB_* (или DATABASE_URL)
 alembic upgrade head
 python -m app.cli createuser admin --staff --name-ru "Иванов И.И."
 uvicorn app.main:app --reload --port 8000
@@ -76,7 +79,7 @@ npm run dev          # http://localhost:3000
 (из контейнера она доступна как `host.docker.internal`, compose сам подставляет `DB_HOST`).
 
 ```
-copy backend\.env.example backend\.env     # заполнить SECRET_KEY и DB_*
+copy .env.example .env                     # заполнить SECRET_KEY и DB_*
 docker compose up -d --build
 docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.cli createuser admin --staff --name-ru "Иванов И.И."

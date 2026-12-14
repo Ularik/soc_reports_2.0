@@ -10,7 +10,7 @@ services:
     build:
       context: ./backend
     env_file:
-      - ./backend/.env
+      - ./.env
     environment:
       # Перекрывает DB_HOST из .env: localhost внутри контейнера — это сам контейнер.
       # Если в .env задан DATABASE_URL, хост в нём тоже должен быть host.docker.internal.

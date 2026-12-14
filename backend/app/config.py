@@ -28,7 +28,8 @@ def normalize_database_url(url: str) -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=BASE_DIR / '.env', env_file_encoding='utf-8', extra='ignore')
+    # .env лежит в корне проекта рядом с docker-compose.yml; в контейнере его нет — переменные передаёт compose
+    model_config = SettingsConfigDict(env_file=BASE_DIR.parent / '.env', env_file_encoding='utf-8', extra='ignore')
 
     dev: bool = False
     debug: bool = False
