@@ -59,7 +59,7 @@ async def create_report(
     data: ReportCreate,
     user: User,
 ) -> Report:
-    if data.organization_id is not None and not await organizations.exists(data.organization_id):
+    if not await organizations.exists(data.organization_id):
         raise ReportValidationError('organization_id', 'Организация не найдена')
 
     pattern = await resolve_pattern(patterns, data)

@@ -51,10 +51,12 @@ async def send_report_pdf(report, filename: str, pdf: bytes) -> bool:
             response.raise_for_status()
     except (httpx.HTTPError, KeyError, ValueError) as err:
         response = getattr(err, 'response', None)
-        logger.error(
-            'Не удалось отправить отчёт %s в cert.gov.kg: %r (ответ: %s)',
-            report.id, err, response.text if response is not None else '-',
-        )
+        if response is not None and response.is_redirect:
+            # POST за редиректом не идём — нужен точный адрес в CERT_GOV_API_URL (часто http:// вместо https://)
+            detail = f"редирект {response.request.url} -> {response.headers.get('location', '?')}"
+        else:
+            detail = response.text if response is not None else '-'
+        logger.error('Не удалось отправить отчёт %s в cert.gov.kg: %r (ответ: %s)', report.id, err, detail)
         return False
 
     logger.info('Отчёт %s отправлен в cert.gov.kg', report.id)

@@ -53,6 +53,11 @@ def _error_text(err):
         return str(err) or err.__class__.__name__
     if response.status_code == 401:
         return 'ошибка авторизации (проверьте DATABASE_GOV_USERNAME/PASSWORD)'
+    if response.is_redirect:
+        # POST за редиректом не идём (302 превращает его в GET без тела) — нужен точный адрес в настройках
+        location = response.headers.get('location', '?')
+        return (f'HTTP {response.status_code}: сервис перенаправляет {response.request.url} -> {location}; '
+                'исправьте DATABASE_GOV_API_URL (часто http:// вместо https://)')
     try:
         detail = _format_detail(response.json().get('detail', response.text))
     except (ValueError, AttributeError):

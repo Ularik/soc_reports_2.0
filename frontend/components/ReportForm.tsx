@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { ApiError, apiGet, apiSend, downloadFile } from '@/lib/api';
+import { ApiError, FIELD_LABELS, apiGet, apiSend, downloadFile } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import type { Notice, Organization, Pattern, Report } from '@/lib/types';
 import { useApp } from './AppProvider';
@@ -30,6 +30,24 @@ const EMPTY = {
 
 type FormState = typeof EMPTY;
 type FieldName = keyof FormState;
+
+// совпадают с обязательными полями ReportCreate на бэкенде
+const REQUIRED_FIELDS: FieldName[] = [
+  'detection_date',
+  'organization_id',
+  'source_ip',
+  'destination_ip',
+  'detection_tool',
+  'short_description',
+];
+
+function validateRequired(form: FormState): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const name of REQUIRED_FIELDS) {
+    if (!form[name].trim()) errors[name] = 'Обязательное поле.';
+  }
+  return errors;
+}
 
 export default function ReportForm() {
   const { meta, user, notify } = useApp();
@@ -98,12 +116,23 @@ export default function ReportForm() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    const requiredErrors = validateRequired(form);
+    const missing = Object.keys(requiredErrors);
+    if (missing.length) {
+      setErrors(requiredErrors);
+      notify({
+        level: 'error',
+        text: `Заполните обязательные поля: ${missing.map((f) => FIELD_LABELS[f] ?? f).join(', ')}`,
+      });
+      document.getElementById(missing[0])?.focus();
+      return;
+    }
     setSaving(true);
     const patternName = form.pattern.trim();
     const { pattern: _pattern, organization_id, ...rest } = form;
     const body = {
       ...rest,
-      organization_id: organization_id ? Number(organization_id) : null,
+      organization_id: Number(organization_id),
       pattern_id: selectedPattern ? selectedPattern.id : null,
       pattern_name: selectedPattern ? '' : patternName,
       // поле скрыто для выбранного средства обнаружения — не отправляем
@@ -190,7 +219,7 @@ export default function ReportForm() {
             {input('country', { maxLength: 100 })}
           </Field>
 
-          <Field label="Дата и время выявления угрозы" htmlFor="detection_date" error={errors.detection_date}
+          <Field label="Дата и время выявления угрозы" htmlFor="detection_date" error={errors.detection_date} required
                  hint={`Часовой пояс: ${meta.time_zone}`}>
             <div className="input-group">
               {input('detection_date', { placeholder: 'ГГГГ/ММ/ДД чч:мм:сс', required: true })}
@@ -201,7 +230,7 @@ export default function ReportForm() {
             </div>
           </Field>
 
-          <Field label="Организация" htmlFor="organization_id" error={errors.organization_id}>
+          <Field label="Организация" htmlFor="organization_id" error={errors.organization_id} required>
             <select id="organization_id" className="input" value={form.organization_id}
                     onChange={(e) => set('organization_id', e.target.value)}>
               <option value="">— выбрать —</option>
@@ -217,11 +246,11 @@ export default function ReportForm() {
             {input('attack_type', { maxLength: 100 })}
           </Field>
 
-          <Field label="Источник угрозы" htmlFor="source_ip" error={errors.source_ip}>
+          <Field label="Источник угрозы" htmlFor="source_ip" error={errors.source_ip} required>
             {input('source_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
           </Field>
 
-          <Field label="Адрес назначения" htmlFor="destination_ip" error={errors.destination_ip}>
+          <Field label="Адрес назначения" htmlFor="destination_ip" error={errors.destination_ip} required>
             {input('destination_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
           </Field>
 
@@ -235,7 +264,7 @@ export default function ReportForm() {
             </Field>
           )}
 
-          <Field label="Средство обнаружения" htmlFor="detection_tool" error={errors.detection_tool}>
+          <Field label="Средство обнаружения" htmlFor="detection_tool" error={errors.detection_tool} required>
             <select id="detection_tool" className="input" value={form.detection_tool} required
                     onChange={(e) => set('detection_tool', e.target.value)}>
               <option value="">— выбрать —</option>
@@ -247,7 +276,7 @@ export default function ReportForm() {
             </select>
           </Field>
 
-          <Field label="Краткое описание" htmlFor="short_description" error={errors.short_description} wide>
+          <Field label="Краткое описание" htmlFor="short_description" error={errors.short_description} wide required>
             {textarea('short_description', { required: true, rows: 3 })}
           </Field>
 

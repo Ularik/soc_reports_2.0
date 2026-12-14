@@ -225,6 +225,10 @@ textarea.input {
   border-color: var(--danger);
 }
 
+.required-mark {
+  color: var(--danger);
+}
+
 .field-error {
   color: var(--danger);
   font-size: 0.8rem;

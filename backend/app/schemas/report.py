@@ -18,7 +18,7 @@ from app.schemas.user import UserShort
 class ReportCreate(BaseModel):
     detection_date: DetectionDate
     country: Text = text(100)
-    organization_id: int | None = None
+    organization_id: int
     # существующий шаблон — pattern_id; новое имя — pattern_name (шаблон будет создан из полей отчёта)
     pattern_id: int | None = None
     pattern_name: Text = text(100)

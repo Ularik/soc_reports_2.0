@@ -46,7 +46,7 @@ async def test_create_report_with_new_pattern(auth_client, db, org):
     assert pattern.name == 'Новый' and pattern.attack_type == 'Path traversal'
 
     # тот же шаблон по имени — без дубля
-    again = await auth_client.post('/api/reports', json={**REPORT, 'pattern_name': 'Новый'})
+    again = await auth_client.post('/api/reports', json={**REPORT, 'organization_id': org.id, 'pattern_name': 'Новый'})
     assert again.json()['report']['pattern_id'] == pattern.id
 
     pdf = await auth_client.get(f"/api/reports/{report['id']}/pdf")
@@ -59,21 +59,30 @@ async def test_create_report_with_new_pattern(auth_client, db, org):
     assert empty.json()['total'] == 0
 
 
-async def test_create_report_validation(auth_client):
+async def test_create_report_validation(auth_client, org):
     response = await auth_client.post('/api/reports', json={
-        **REPORT, 'detection_date': '11.12.2026', 'source_ip': '999.1.1.1', 'pattern_id': 999,
+        **REPORT, 'organization_id': org.id, 'detection_date': '11.12.2026', 'source_ip': '999.1.1.1', 'pattern_id': 999,
     })
     assert response.status_code == 422
     fields = {err['loc'][-1] for err in response.json()['detail']}
     assert {'detection_date', 'source_ip'} <= fields
 
-    response = await auth_client.post('/api/reports', json={**REPORT, 'pattern_id': 999})
+    response = await auth_client.post('/api/reports', json={**REPORT, 'organization_id': org.id, 'pattern_id': 999})
     assert response.status_code == 422
     assert response.json()['detail'][0]['loc'] == ['body', 'pattern_id']
 
+    # организация обязательна
+    response = await auth_client.post('/api/reports', json=REPORT)
+    assert response.status_code == 422
+    assert response.json()['detail'][0]['loc'] == ['body', 'organization_id']
 
-async def test_same_ip_today(auth_client):
-    await auth_client.post('/api/reports', json=REPORT)
+    response = await auth_client.post('/api/reports', json={**REPORT, 'organization_id': 999})
+    assert response.status_code == 422
+    assert response.json()['detail'][0]['loc'] == ['body', 'organization_id']
+
+
+async def test_same_ip_today(auth_client, org):
+    await auth_client.post('/api/reports', json={**REPORT, 'organization_id': org.id})
     data = (await auth_client.get('/api/reports/same-ip-today', params={'ip': '10.0.0.1'})).json()
     assert len(data['reports']) == 1
     assert (await auth_client.get('/api/reports/same-ip-today', params={'ip': 'x'})).status_code == 400
