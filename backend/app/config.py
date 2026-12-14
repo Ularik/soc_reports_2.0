@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     db_host: str = 'localhost'
     db_port: int = 5432
 
-    time_zone: str = 'UTC'
+    time_zone: str = 'Asia/Bishkek'
 
     log_to_db: bool = True
     logs_dir: Path = BASE_DIR / 'logs'
