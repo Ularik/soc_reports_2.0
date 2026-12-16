@@ -81,9 +81,13 @@ npm run dev          # http://localhost:3000
 ```
 copy .env.example .env                     # заполнить SECRET_KEY и DB_*
 docker compose up -d --build
-docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.cli createuser admin --staff --name-ru "Иванов И.И."
 ```
+
+Миграции схемы применяются автоматически: при каждом старте контейнера бэкенда сначала выполняется
+`python -m app.migrate` (= `alembic upgrade head`, см. `CMD` в `backend/Dockerfile`), и только после
+его успешного завершения запускается uvicorn. Если миграция упала, сервер не стартует — смотрите
+`docker compose logs backend`.
 
 Фронтенд: http://localhost:3000, API: http://localhost:8080/api/docs (порт — `BACKEND_PORT`). Логи бэкенда — в `backend/logs`.
 
@@ -91,23 +95,39 @@ docker compose exec backend python -m app.cli createuser admin --staff --name-ru
   То же для внешних сервисов на хосте (`CERT_GOV_API_URL` и т.п.).
 - Linux: PostgreSQL должен слушать не только `localhost` (`listen_addresses`), а в `pg_hba.conf` нужно
   разрешить подсеть Docker (обычно `172.16.0.0/12`).
-- Миграции не запускаются автоматически: `0003` удаляет таблицы Django, применяйте её осознанно.
+- Таблицы старого Django-проекта миграции не удаляют (см. ниже). Удалить их вручную, после бэкапа:
+  `docker compose exec backend python -m app.migrate --drop-django-tables`.
 
 ## Переход со старой базы Django-проекта
 
-Django-проект больше не используется. Его база переводится одной командой — укажите её в `.env` и выполните:
+Django-проект больше не используется. Его база переводится одной командой — укажите её в `.env` и выполните
+(в Docker то же самое бэкенд делает сам при старте контейнера):
 
 ```
-alembic upgrade head
+python -m app.migrate        # = alembic upgrade head
 ```
 
 - `0001` видит, что таблицы уже есть, проверяет, что в старом проекте были применены все миграции
   (иначе просит один раз выполнить в нём `python manage.py migrate`), и ничего не меняет.
 - `0002` добавляет индекс `reports_report.detection_date`.
-- `0003` **удаляет служебные таблицы Django**: `auth_*`, `django_*` (миграции, сессии, админ-лог, content types)
-  и `user_customuser_groups` / `user_customuser_user_permissions`. Отчёты, пользователи, справочники и логи
-  не затрагиваются. Откат невозможен — **перед миграцией сделайте бэкап** (`pg_dump`).
-  После неё старый Django-проект с этой базой работать не сможет.
+- `0003` ничего не делает: служебные таблицы Django (`auth_*`, `django_*`, `user_customuser_groups`,
+  `user_customuser_user_permissions`) **сохраняются**. Бэкенд их не использует, а старый Django-проект
+  может продолжать работать с этой базой.
+- `0004` добавляет инциденты, теги и observables, а в `reports_report` — необязательные `destination_port`
+  и `incident_id` (Django-проекту они не мешают).
+- `0005`–`0007` — ручная отправка отчётов (`auto_send`, `*_sent_at`), MISP (`misp_sent_at`), поле `payload`.
+- `0008` — атрибуты инцидента (`incident_attributes`, как Attribute в MISP) вместо observables и колонок
+  `incidents.cve/host/country`; у каждого атрибута свои IDS и корреляция. Атрибуты строятся из отчётов,
+  привязанных к инцидентам; галочки корреляции переносятся. В инциденте остаются только ключевые колонки
+  (IP, порт, тип атаки, средство) — по ним группируются отчёты и строится список.
+- `0009` — `incidents.correlation_types`: галочки «корреляция по полю» у инцидента.
+
+Когда Django-проект точно не нужен, служебные таблицы можно удалить. Это необратимо — **сначала бэкап** (`pg_dump`).
+Отчёты, пользователи, справочники и логи не затрагиваются:
+
+```
+python -m app.migrate --drop-django-tables
+```
 
 Таблицы приложения сохраняют прежние имена (`user_customuser`, `reports_report`, …), а пароли — формат
 `pbkdf2_sha256`, поэтому пользователи входят со старыми паролями. На новой (пустой) базе те же миграции
@@ -137,10 +157,19 @@ alembic upgrade head
 | Метод и путь | Назначение |
 |---|---|
 | `GET /api/meta` | часовой пояс, уровни критичности, средства обнаружения |
-| `GET/POST /api/reports` | список (`start`, `end`, `page`; по 20) / создание → `{report, notices}` |
+| `GET/POST /api/reports` | список (`start`, `end`, `page`; по 20) / создание → `{report, notices}`; при создании IP и CVE сразу уходят в базу киберугроз (`DATABASE_GOV_API_URL`), кроме `auto_send: false` (отчёт к инциденту из его карточки) |
 | `GET /api/reports/{id}` | карточка |
-| `GET /api/reports/{id}/pdf` | PDF + отправка в cert.gov.kg |
+| `GET /api/reports/{id}/pdf` | PDF + отправка в cert.gov.kg (кроме отчётов инцидентов, созданных напрямую) |
+| `POST /api/reports/{id}/send/database-gov`, `/send/cert-gov` | отправить отчёт в базу киберугроз / cert.gov.kg вручную (повторно — безопасно) |
+| `GET/POST /api/incidents` | список / создание инцидента напрямую: только ключевые поля (организация, дата, IP, порт, тип атаки, средство, критичность, название, теги) и атрибуты; отчёт не создаётся, ничего не отправляется |
+| `GET /api/incidents/similar?source_ip=&exclude=` | инциденты, где IP уже встречался (источником или назначением) — проверка перед созданием |
+| `GET /api/incidents/{id}` | карточка: атрибуты, галочки полей, отчёты, корреляции |
+| `PUT /api/incidents/{id}/correlation-fields` | корреляция по полям: `{fields: {"ip-src": false}}` переключает все атрибуты типа в инциденте и действует на новые; `{fields: null}` — сброс к справочникам |
+| `POST /api/incidents/{id}/attributes`, `PATCH`/`DELETE …/attributes/{attr_id}` | атрибуты инцидента: добавить (значение проверяется по типу, повтор — 409), изменить комментарий/IDS/корреляцию, удалить |
+| `POST /api/incidents/{id}/send/misp` | создать/обновить событие MISP из атрибутов инцидента |
+| `GET/PUT /api/attribute-types` | типы атрибутов; «коррелировать по умолчанию» для новых атрибутов (изменение — только staff) |
 | `GET /api/reports/same-ip-today?ip=` | отчёты за сегодня с тем же source IP |
+| `GET /api/ip-check/abuseipdb?ip=` | репутация IP в AbuseIPDB (кнопка «Проверить» у source IP); частные IP — 400, без `ABUSEIPDB_API_KEY` — 503 |
 | `GET /api/analytics/attack-types`, `/risk-assessments`, `/countries`, `/ip-counts` | графики (`start`, `end`, `department`) |
 | `GET /api/analytics/stat-report[/xlsx]` | статистика по сотрудникам / Excel-форма |
 | `GET /api/monthly`, `POST /api/monthly/priorities`, `GET /api/monthly/export` | ежемесячный отчёт |

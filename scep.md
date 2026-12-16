@@ -49,7 +49,7 @@ backend/
     services/              бизнес-логика и интеграции
     routers/               эндпоинты
     templates/pattern.xlsx шаблон статистической формы
-  tests/                   pytest (53 теста)
+  tests/                   pytest
   logs/                    reports.log, api.log
 frontend/
   app/                     страницы (App Router)
@@ -67,6 +67,7 @@ frontend/
                                                    ├──> cert.gov.kg        (PDF)
                                                    ├──> База киберугроз    (IP, CVE)
                                                    ├──> MISP               (события)
+                                                   ├──> AbuseIPDB          (репутация IP)
                                                    └──> Telegram           (ошибки из логов)
 ```
 
@@ -124,6 +125,7 @@ frontend/
 | `CERT_GOV_API_URL`, `CERT_GOV_USERNAME`, `CERT_GOV_PASSWORD` | пусто | cert.gov.kg; пустой URL — выключено |
 | `DATABASE_GOV_API_URL`, `DATABASE_GOV_USERNAME`, `DATABASE_GOV_PASSWORD` | пусто | «Единая база киберугроз» |
 | `MISP_URL`, `MISP_API_KEY`, `MISP_VERIFY_SSL` | пусто, True | MISP |
+| `ABUSEIPDB_API_KEY`, `ABUSEIPDB_MAX_AGE_DAYS`, `ABUSEIPDB_API_URL` | пусто, 90, `https://api.abuseipdb.com/api/v2` | AbuseIPDB; пустой ключ — проверка выключена |
 | `BACKEND_PORT` | 8080 | порт API на хосте (compose) |
 | `DEV`, `DEBUG` | False | пометка DEV в Telegram / debug FastAPI |
 
@@ -249,6 +251,15 @@ IP и CVE отправляются параллельно. 201 — создан�
 дублей. Критичность → `threat_level_id`, статус → `analysis`, `distribution = 0`, `published = false`.
 Удалённые в приложении атрибуты в MISP не удаляются. Успех — `misp_sent_at`.
 
+**AbuseIPDB** (`services/abuseipdb.py`, `routers/ip_check.py`): кнопка «Проверить» у source IP в формах
+отчёта и инцидента вызывает `GET /api/ip-check/abuseipdb?ip=`; бэкенд запрашивает
+`GET {ABUSEIPDB_API_URL}/check?ipAddress=&maxAgeInDays=&verbose` с заголовком `Key` (ключ в браузер не попадает).
+Ответ: Abuse Confidence Score (0–100), число жалоб и источников, последняя жалоба, страна, провайдер,
+тип использования, домен, хосты, Tor, белый список, ссылка на abuseipdb.com. Частные и служебные адреса
+(`is_global = false`) в сервис не отправляются — 400. Нет ключа — 503, ошибка сервиса (401, 429 — лимит) — 502.
+На фронтенде — панель `AbuseIpPanel`: кнопка «Подставить страну» заполняет поле «Страна» отчёта
+(в форме инцидента — атрибут «Страна»). Результат ничего не сохраняет в БД.
+
 Внешние сервисы не следуют за редиректами POST: при 3xx выводится подсказка исправить URL
 (часто `http://` вместо `https://`).
 
@@ -287,6 +298,7 @@ IP и CVE отправляются параллельно. 201 — создан�
 | `GET /reports?start&end&page` | вход | список (по 20, свежие сверху) |
 | `POST /reports` | вход | создание отчёта |
 | `GET /reports/same-ip-today?ip=` | вход | отчёты за сегодня с тем же IP |
+| `GET /ip-check/abuseipdb?ip=` | вход | репутация IP в AbuseIPDB |
 | `GET /reports/{id}` | вход | карточка |
 | `GET /reports/{id}/pdf` | вход | PDF (+ фоновая отправка в cert.gov.kg) |
 | `POST /reports/{id}/send/database-gov`, `/send/cert-gov` | вход | ручная отправка |
@@ -308,7 +320,7 @@ IP и CVE отправляются параллельно. 201 — создан�
 | `GET /monthly?org_id&start&end`, `POST /monthly/priorities`, `GET /monthly/export` | вход | ежемесячный отчёт |
 
 Ошибки: 400 — бизнес-ошибка, 401 — нет входа, 403 — нет прав, 404 — не найдено, 409 — дубль атрибута,
-422 — валидация (`detail: [{loc, msg, type}]`; фронтенд сопоставляет `loc` с полями формы).
+502/503 — ошибка внешнего сервиса / интеграция не настроена, 422 — валидация (`detail: [{loc, msg, type}]`; фронтенд сопоставляет `loc` с полями формы).
 
 ## 8. Безопасность
 
@@ -353,7 +365,7 @@ IP и CVE отправляются параллельно. 201 — создан�
 | Путь | Назначение |
 |---|---|
 | `/login` | вход |
-| `/` | новый отчёт (`ReportForm`): шаблоны, проверка IP (`SameIpPanel`, `SimilarIncidentsPanel`), теги, последний отчёт |
+| `/` | новый отчёт (`ReportForm`): шаблоны, проверка IP (`SameIpPanel`, `SimilarIncidentsPanel`, AbuseIPDB — `AbuseIpPanel`), теги, последний отчёт |
 | `/reports`, `/reports/[id]` | список по периоду, карточка, PDF, кнопки отправки (`SendActions`) |
 | `/incidents`, `/incidents/new`, `/incidents/[id]`, `/incidents/[id]/report` | список с фильтрами, создание, карточка (атрибуты, корреляции, MISP), отчёт к инциденту (`auto_send=false`) |
 | `/analytics` | графики (`BarChartCard`) и статистика сотрудников (`StatReportTable`), выгрузка Excel |
@@ -399,7 +411,7 @@ docker compose exec backend python -m app.cli createuser admin --staff --name-ru
 
 - `cd backend && python -m pytest` — SQLite в памяти, внешние сервисы отключены (`tests/conftest.py`),
   `TIME_ZONE=UTC`. Наборы: `test_api`, `test_services`, `test_incidents`, `test_sending`,
-  `test_database_gov`, `test_misp`.
+  `test_database_gov`, `test_misp`, `test_abuseipdb`.
 - `ruff check .` — правила `E, F, I, TID`, длина строки 120, относительные импорты запрещены (`TID252`):
   только `from app.... import ...`, команды запускаются из `backend/`.
 - Фронтенд: `npm run typecheck`.

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ApiError, apiGet, qs } from '@/lib/api';
-import { RISK_BADGE, formatDateTime } from '@/lib/format';
+import { RISK_BADGE, formatDateTime, ipPort } from '@/lib/format';
 import type { ReportPage } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 
@@ -68,6 +68,7 @@ function ReportList() {
               <th>Организация</th>
               <th>Средство</th>
               <th>Критичность</th>
+              <th>Инцидент</th>
             </tr>
           </thead>
           <tbody>
@@ -78,22 +79,25 @@ function ReportList() {
                   <Link href={`/reports/${r.id}`}>{r.attack_type || `Отчёт #${r.id}`}</Link>
                 </td>
                 <td className="mono">{r.source_ip}</td>
-                <td className="mono">{r.destination_ip}</td>
+                <td className="mono">{ipPort(r.destination_ip, r.destination_port)}</td>
                 <td>{r.organization?.name_ru ?? '—'}</td>
                 <td>{r.detection_tool}</td>
                 <td>
                   <span className={RISK_BADGE[r.risk_assessment]}>{r.risk_assessment}</span>
                 </td>
+                <td>
+                  {r.incident_id ? <Link href={`/incidents/${r.incident_id}`}>#{r.incident_id}</Link> : '—'}
+                </td>
               </tr>
             ))}
             {data && !data.items.length && (
               <tr>
-                <td colSpan={7} className="center muted">Нет отчетов за выбранный период</td>
+                <td colSpan={8} className="center muted">Нет отчетов за выбранный период</td>
               </tr>
             )}
             {!data && !error && (
               <tr>
-                <td colSpan={7} className="center muted">Загрузка…</td>
+                <td colSpan={8} className="center muted">Загрузка…</td>
               </tr>
             )}
           </tbody>

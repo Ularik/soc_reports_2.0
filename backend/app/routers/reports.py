@@ -1,4 +1,3 @@
-import asyncio
 import ipaddress
 from datetime import date
 from urllib.parse import quote
@@ -6,22 +5,44 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response, status
 from fastapi.exceptions import RequestValidationError
 
-from app.deps import CurrentUser, OrganizationRepo, PatternRepo, ReportRepo
+from app.deps import (
+    CurrentUser,
+    IncidentRepo,
+    OrganizationRepo,
+    PatternRepo,
+    ReportRepo,
+    TagRepo,
+)
 from app.models import Report
 from app.repositories import ReportFilter, ReportRepository
-from app.schemas import Notice, ReportCreate, ReportCreated, ReportOut, ReportPage, SameIpToday
-from app.services.cert_gov import send_report_pdf
-from app.services.database_gov import send_black_list_ip, send_report_cti
-from app.services.pdf import build_report_pdf, report_pdf_filename
+from app.schemas import Notice, ReportCreate, ReportCreated, ReportOut, ReportPage, ReportSendResult, SameIpToday
+from app.services.incidents import find_correlations
+from app.services.pdf import report_pdf_filename
 from app.services.reports import ReportValidationError, create_report, list_reports_page
+from app.services.sending import (
+    report_pdf,
+    send_to_cert_gov,
+    send_to_cert_gov_in_background,
+    send_to_database_gov,
+)
 from app.timeutils import day_bounds, localdate, localtime
-
 
 router = APIRouter(prefix='/reports', tags=['reports'])
 
 
 def attachment(filename: str) -> str:
     return f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"
+
+
+def as_request_validation_error(err: ReportValidationError) -> RequestValidationError:
+    """Ошибка сервиса -> 422 в формате FastAPI (с полем в loc), как ошибки валидации схемы."""
+    return RequestValidationError([{
+        'type': 'value_error', 'loc': ('body', err.field), 'msg': err.message, 'input': None,
+    }])
+
+
+def correlations_notice(correlations: list) -> Notice:
+    return Notice(level='warning', text=f'Совпадения с другими инцидентами: {len(correlations)}')
 
 
 @router.get('', response_model=ReportPage)
@@ -41,18 +62,30 @@ async def list_reports(
 
 @router.post('', response_model=ReportCreated, status_code=status.HTTP_201_CREATED)
 async def create(body: ReportCreate, reports: ReportRepo, patterns: PatternRepo, organizations: OrganizationRepo,
-           user: CurrentUser):
+                 incidents: IncidentRepo, tags: TagRepo, user: CurrentUser):
     try:
-        report = await create_report(reports, patterns, organizations, body, user)
+        report, incident, incident_created = await create_report(
+            reports, patterns, organizations, incidents, tags, body, user)
     except ReportValidationError as err:
-        raise RequestValidationError([{
-            'type': 'value_error', 'loc': ('body', err.field), 'msg': err.message, 'input': None,
-        }]) from None
+        raise as_request_validation_error(err) from None
 
-    # IP и CVE отправляются во внешнюю базу параллельно
-    ip_notices, cti_notices = await asyncio.gather(send_black_list_ip(report), send_report_cti(report))
-    notices = [Notice(level='success', text='Отчет отправлен'), *ip_notices, *cti_notices]
-    return {'report': report, 'notices': notices}
+    correlations = await find_correlations(incidents, incident.id)
+    # отчёт, добавленный к инциденту из его карточки (auto_send=False), отправляется только кнопками
+    gov_notices = await send_to_database_gov(reports, report, manual=False) if report.auto_send else []
+
+    notices = [Notice(level='success', text='Отчет отправлен' if report.auto_send else 'Отчёт сохранён')]
+    if not incident_created:
+        notices.append(Notice(level='info', text=f'Отчёт добавлен к инциденту #{incident.id}'))
+    if correlations:
+        notices.append(correlations_notice(correlations))
+    notices += gov_notices
+    return {
+        'report': report,
+        'incident': incident,
+        'incident_created': incident_created,
+        'correlations': correlations,
+        'notices': notices,
+    }
 
 
 @router.get('/same-ip-today', response_model=SameIpToday)
@@ -95,11 +128,32 @@ async def detail(report_id: int, reports: ReportRepo, _: CurrentUser):
 
 @router.get('/{report_id}/pdf', response_class=Response,
             responses={200: {'content': {'application/pdf': {}}}})
-async def download_pdf(report_id: int, reports: ReportRepo, _: CurrentUser, background: BackgroundTasks):
-    """PDF-отчёт. После выдачи файла отчёт отправляется в cert.gov.kg (в фоне)."""
+async def download_pdf(report_id: int, reports: ReportRepo, incidents: IncidentRepo, _: CurrentUser,
+                       background: BackgroundTasks):
+    """PDF-отчёт. После выдачи файла отчёт отправляется в cert.gov.kg (в фоне),
+    кроме отчётов без автоотправки (инцидент создан напрямую) — их отправляют кнопкой."""
     report = await _get_report(reports, report_id)
-    pdf = await asyncio.to_thread(build_report_pdf, report)
+    pdf = await report_pdf(incidents, report)
     filename = report_pdf_filename(report)
-    background.add_task(send_report_pdf, report, filename, pdf)
+    if report.auto_send:
+        background.add_task(send_to_cert_gov_in_background, report, filename, pdf)
     return Response(pdf, media_type='application/pdf',
                     headers={'Content-Disposition': attachment(filename)})
+
+
+@router.post('/{report_id}/send/database-gov', response_model=ReportSendResult)
+async def send_database_gov(report_id: int, reports: ReportRepo, _: CurrentUser):
+    """Отправить IP и CVE отчёта в «Единую базу киберугроз» (повторная отправка обновляет записи)."""
+    report = await _get_report(reports, report_id)
+    notices = await send_to_database_gov(reports, report, manual=True)
+    if not notices:
+        notices = [Notice(level='info', text='База киберугроз: отправлять нечего')]
+    return {'report': await reports.get(report.id, reload=True), 'notices': notices}
+
+
+@router.post('/{report_id}/send/cert-gov', response_model=ReportSendResult)
+async def send_cert_gov(report_id: int, reports: ReportRepo, _: CurrentUser):
+    """Отправить PDF-отчёт в cert.gov.kg."""
+    report = await _get_report(reports, report_id)
+    notice = await send_to_cert_gov(reports, report)
+    return {'report': await reports.get(report.id, reload=True), 'notices': [notice]}

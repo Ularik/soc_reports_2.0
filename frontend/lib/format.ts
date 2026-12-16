@@ -58,6 +58,19 @@ export function percent(value: number, total: number): number {
   return total ? Math.round((value / total) * 1000) / 10 : 0;
 }
 
+export const STATUS_BADGE: Record<string, string> = {
+  new: 'badge badge-low',
+  in_progress: 'badge badge-medium',
+  resolved: 'badge badge-ok',
+  false_positive: 'badge badge-muted',
+};
+
+/** '10.0.0.1:443', '[2001:db8::1]:443' или просто IP без порта */
+export function ipPort(ip: string, port: number | null | undefined): string {
+  if (port === null || port === undefined) return ip;
+  return ip.includes(':') ? `[${ip}]:${port}` : `${ip}:${port}`;
+}
+
 export const RISK_BADGE: Record<string, string> = {
   'Критическая': 'badge badge-critical',
   'Высокая': 'badge badge-high',

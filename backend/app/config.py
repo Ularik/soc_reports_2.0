@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     database_gov_username: str = ''
     database_gov_password: str = ''
 
+    # MISP: события из инцидентов (кнопка «→ MISP»). Пустой MISP_URL — интеграция выключена
+    misp_url: str = ''
+    misp_api_key: str = ''
+    misp_verify_ssl: bool = True
+
+    # AbuseIPDB: репутация source IP (кнопка «Проверить»). Пустой ключ — проверка выключена
+    abuseipdb_api_key: str = ''
+    abuseipdb_api_url: str = 'https://api.abuseipdb.com/api/v2'
+    abuseipdb_max_age_days: int = 90
+
     @property
     def sqlalchemy_url(self) -> str | URL:
         if self.database_url:

@@ -2,8 +2,13 @@
 # Из контейнера хост доступен как host.docker.internal.
 #
 #   docker compose up -d --build
-#   docker compose exec backend alembic upgrade head
 #   docker compose exec backend python -m app.cli createuser admin --staff --name-ru "Иванов И.И."
+#
+# Миграции схемы (alembic upgrade head) бэкенд применяет сам при каждом старте контейнера
+# (CMD в backend/Dockerfile), uvicorn запускается только после их успешного завершения.
+# Лог: docker compose logs backend
+# Таблицы старого Django-проекта миграции не трогают. Удалить их (после бэкапа):
+#   docker compose exec backend python -m app.migrate --drop-django-tables
 
 services:
   backend:

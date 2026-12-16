@@ -11,6 +11,7 @@ os.environ.update({
     'CERT_GOV_API_URL': '',
     'DATABASE_GOV_API_URL': '',
     'EVENTS_API_TOKEN': '',
+    'ABUSEIPDB_API_KEY': '',
 })
 
 import httpx  # noqa: E402

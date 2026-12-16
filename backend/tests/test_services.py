@@ -10,7 +10,7 @@ from app.security import hash_password, verify_password
 from app.services.analytics import parse_period, split_top, stats_by_user
 from app.services.database_gov import format_attack_date, split_cves
 from app.services.monthly import build_monthly_docx, build_monthly_rows
-from app.services.pdf import build_report_pdf, report_pdf_filename
+from app.services.pdf import build_report_pdf, report_pdf_filename, report_rows
 from app.services.stat_report import create_stat_report
 
 DJANGO_HASH = 'pbkdf2_sha256$1000000$AHoRjS69kFNA2W8XSFNWvN$1EiUWrZ8wylCZ7KQj0WMxINxxGIfEZT2iiGtXy92Sqs='
@@ -122,3 +122,30 @@ def test_database_url_uses_async_drivers():
     assert normalize_database_url('postgresql+psycopg2://u:p@h/db') == 'postgresql+asyncpg://u:p@h/db'
     assert normalize_database_url('postgresql+asyncpg://u:p@h/db') == 'postgresql+asyncpg://u:p@h/db'
     assert normalize_database_url('sqlite://') == 'sqlite+aiosqlite://'
+
+
+def test_pdf_rows_with_new_fields():
+    report = make_report(detection_tool='SIEM', destination_port=443, country='RU', incident_id=12,
+                         cve='CVE-2021-41773',
+                         data_or_payload='src=10.0.0.1 count=50', payload='GET /cgi-bin/.%2e/etc/passwd',
+                         methods='', protocols_ports='', potential_impact='', response_actions='1) Блок')
+    rows = {label: value for label, value, _multiline in report_rows(report, ['tlp:amber', 'scan'])}
+    assert rows['Инцидент'] == '#12'
+    assert rows['Страна'] == 'RU'
+    assert rows['Адрес назначения'] == '192.168.1.10:443'
+    assert rows['CVE'] == 'CVE-2021-41773'  # не только у IPS
+    assert rows['Data'] == 'src=10.0.0.1 count=50'
+    assert rows['Payload'] == 'GET /cgi-bin/.%2e/etc/passwd'
+    assert rows['Теги'] == 'tlp:amber, scan'
+    assert build_report_pdf(report, ['tlp:amber']).startswith(b'%PDF')
+
+
+def test_pdf_rows_old_report():
+    # старый отчёт WAF: payload в data_or_payload, без порта, инцидента и тегов
+    report = make_report(host='example.kg', data_or_payload="' OR 1=1", destination_ip='2001:db8::1')
+    rows = {label: value for label, value, _multiline in report_rows(report)}
+    assert rows['Payload'] == "' OR 1=1" and 'Data' not in rows
+    assert rows['Адрес назначения'] == '2001:db8::1'
+    assert 'Инцидент' not in rows and 'Теги' not in rows
+    report.destination_port = 8443
+    assert dict((label, value) for label, value, _ in report_rows(report))['Адрес назначения'] == '[2001:db8::1]:8443'

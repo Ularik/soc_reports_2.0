@@ -8,6 +8,7 @@ import { useApp } from './AppProvider';
 const LINKS = [
   { href: '/', label: 'Новый отчет' },
   { href: '/reports', label: 'Список отчетов' },
+  { href: '/incidents', label: 'Инциденты' },
   { href: '/analytics', label: 'Аналитика' },
   { href: '/monthly', label: 'Ежемесячные отчеты' },
   { href: '/directories', label: 'Справочники' },

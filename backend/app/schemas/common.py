@@ -1,10 +1,10 @@
 """Общие типы и валидаторы схем."""
-import ipaddress
 from datetime import datetime, timezone
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
+from app import normalize
 from app.constants import DETECTION_TOOLS, RISK_LEVELS
 from app.timeutils import to_utc
 
@@ -42,13 +42,22 @@ def parse_detection_date(value):
 
 def parse_ip(value):
     try:
-        return str(ipaddress.ip_address(str(value).strip()))
+        return normalize.ip(value)
     except ValueError:
         raise ValueError('Введите корректный IPv4 или IPv6 адрес.') from None
 
 
 def strip_or_empty(value):
     return (value or '').strip() if isinstance(value, str) or value is None else value
+
+
+def _text_normalizer(func):
+    """Нормализатор для строкового поля: None -> '', не-строки отдаются pydantic как есть (он и откажет)."""
+    def validator(value):
+        if value is None:
+            return ''
+        return func(value) if isinstance(value, str) else value
+    return validator
 
 
 def _assume_utc(value: datetime) -> datetime:
@@ -60,6 +69,14 @@ UtcDateTime = Annotated[datetime, AfterValidator(_assume_utc)]
 DetectionDate = Annotated[datetime, BeforeValidator(parse_detection_date)]
 IP = Annotated[str, BeforeValidator(parse_ip)]
 Text = Annotated[str, BeforeValidator(strip_or_empty)]
+
+# ключевые поля отчёта: значения автоматически приводятся к единому виду (см. app/normalize.py)
+Cve = Annotated[str, BeforeValidator(_text_normalizer(normalize.cve))]
+Host = Annotated[str, BeforeValidator(_text_normalizer(normalize.host))]
+Country = Annotated[str, BeforeValidator(_text_normalizer(normalize.country))]
+OneLine = Annotated[str, BeforeValidator(_text_normalizer(normalize.collapse_spaces))]
+Port = Annotated[int | None, BeforeValidator(normalize.port)]
+TagName = Annotated[str, BeforeValidator(_text_normalizer(normalize.tag)), Field(min_length=1, max_length=100)]
 
 
 def text(max_length=None):
