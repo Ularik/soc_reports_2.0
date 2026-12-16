@@ -1,8 +1,16 @@
 import math
 
-from app.models import Pattern, Report, User
-from app.repositories import OrganizationRepository, PatternRepository, ReportFilter, ReportRepository
-from app.schemas import ReportCreate
+from app.models import Incident, Pattern, Report, User
+from app.repositories import (
+    IncidentRepository,
+    OrganizationRepository,
+    PatternRepository,
+    ReportFilter,
+    ReportRepository,
+    TagRepository,
+)
+from app.schemas.report import ReportCreate
+from app.services.incidents import attach_report
 
 PAGE_SIZE = 20
 
@@ -52,24 +60,46 @@ async def resolve_pattern(patterns: PatternRepository, data: ReportCreate) -> Pa
     return pattern
 
 
+async def resolve_incident(incidents: IncidentRepository, data: ReportCreate) -> Incident | None:
+    """Явно указанный инцидент (или None — тогда он подбирается автоматически)."""
+    if data.incident_id is None:
+        return None
+    incident = await incidents.get(data.incident_id)
+    if incident is None:
+        raise ReportValidationError('incident_id', 'Инцидент не найден')
+    if incident.organization_id != data.organization_id:
+        raise ReportValidationError('incident_id', 'Инцидент относится к другой организации')
+    return incident
+
+
 async def create_report(
     reports: ReportRepository,
     patterns: PatternRepository,
     organizations: OrganizationRepository,
+    incidents: IncidentRepository,
+    tags: TagRepository,
     data: ReportCreate,
     user: User,
-) -> Report:
+) -> tuple[Report, Incident, bool]:
+    """Создаёт отчёт и привязывает его к инциденту. Возвращает (отчёт, инцидент, создан ли новый инцидент)."""
     if not await organizations.exists(data.organization_id):
         raise ReportValidationError('organization_id', 'Организация не найдена')
+    incident = await resolve_incident(incidents, data)
 
     pattern = await resolve_pattern(patterns, data)
-    fields = data.model_dump(exclude={'pattern_id', 'pattern_name'})
+    fields = data.model_dump(exclude={'pattern_id', 'pattern_name', 'incident_id', 'tags'})
     report = Report(**fields, user=user, pattern=pattern)
     for name in ('country', 'attack_type', 'cve', 'host'):
         # необязательные поля без значения храним как NULL, как раньше
         if not getattr(report, name):
             setattr(report, name, None)
-    # отчёт и новый шаблон сохраняются одной транзакцией
+
+    # отчёт, инцидент, атрибуты, теги и новый шаблон сохраняются одной транзакцией
+    incident, created = await attach_report(incidents, tags, report, data.tags, incident)
     await reports.add(report)
     # перечитываем вместе с organization: в async её нельзя догрузить лениво
-    return await reports.get(report.id, reload=True)
+    return (
+        await reports.get(report.id, reload=True),
+        await incidents.get(incident.id, reload=True),
+        created,
+    )

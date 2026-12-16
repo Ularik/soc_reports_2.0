@@ -24,4 +24,6 @@ USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# Сначала миграции схемы (alembic upgrade head); если они упали, сервер не стартует.
+# exec — uvicorn становится PID 1 и корректно получает SIGTERM при остановке контейнера.
+CMD ["sh", "-c", "python -m app.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"]

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ApiError, apiGet, apiSend } from '@/lib/api';
-import type { Organization, Pattern } from '@/lib/types';
+import type { AttributeType, Organization, Pattern } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import Field from '@/components/Field';
 
@@ -37,6 +37,8 @@ export default function DirectoriesPage() {
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [patternForm, setPatternForm] = useState<PatternForm>(EMPTY_PATTERN);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [attributeTypes, setAttributeTypes] = useState<AttributeType[]>([]);
+  const [savingCorrelation, setSavingCorrelation] = useState(false);
   const { meta } = useApp();
 
   const loadOrgs = () => apiGet<Organization[]>('/organizations').then(setOrganizations).catch(() => undefined);
@@ -45,7 +47,26 @@ export default function DirectoriesPage() {
   useEffect(() => {
     loadOrgs();
     loadPatterns();
+    apiGet<AttributeType[]>('/attribute-types').then(setAttributeTypes).catch(() => undefined);
   }, []);
+
+  async function toggleCorrelation(type: AttributeType) {
+    setSavingCorrelation(true);
+    try {
+      const saved = await apiSend<AttributeType[]>('PUT', '/attribute-types', {
+        correlate_default: { [type.name]: !type.correlate_default },
+      });
+      setAttributeTypes(saved);
+      notify({
+        level: 'success',
+        text: `«${type.label}»: новые атрибуты ${type.correlate_default ? 'не будут' : 'будут'} коррелировать`,
+      });
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSavingCorrelation(false);
+    }
+  }
 
   function fail(err: unknown) {
     notify({ level: 'error', text: err instanceof ApiError ? err.message : 'Ошибка запроса' });
@@ -191,6 +212,27 @@ export default function DirectoriesPage() {
             </form>
           )}
           <p className="hint">Коды FIN, GTS, GNS, GP, MID, ADM используются в статистической Excel-форме.</p>
+        </div>
+      </section>
+
+      <section className="card" id="correlation">
+        <div className="card-header">Корреляция атрибутов по умолчанию</div>
+        <div className="card-body">
+          <p className="hint" style={{ marginTop: 0 }}>
+            Инциденты сравниваются с инцидентами всех организаций по значениям атрибутов. Галочка задаёт,
+            будет ли коррелировать <strong>новый</strong> атрибут этого типа; у уже сохранённых атрибутов корреляция
+            меняется в карточке инцидента. В MISP снятая галочка — «Disable correlation».
+          </p>
+          <div className="checkbox-grid">
+            {attributeTypes.map((t) => (
+              <label key={t.name} className="checkbox">
+                <input type="checkbox" checked={t.correlate_default} disabled={!canEdit || savingCorrelation}
+                       onChange={() => toggleCorrelation(t)} />
+                <span>{t.label}</span>
+                <span className="mono muted small">{t.misp_type}</span>
+              </label>
+            ))}
+          </div>
         </div>
       </section>
 

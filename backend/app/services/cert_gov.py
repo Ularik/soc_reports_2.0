@@ -4,25 +4,30 @@ import logging
 import httpx
 
 from app.config import settings
+from app.schemas import Notice
 
 logger = logging.getLogger('reports')
 
 TIMEOUT = httpx.Timeout(60, connect=30)
 
 
-async def send_report_pdf(report, filename: str, pdf: bytes) -> bool:
+def is_configured() -> bool:
+    return bool(settings.cert_gov_api_url)
+
+
+async def send_report_pdf(report, filename: str, pdf: bytes) -> Notice:
     """Отправляет PDF-отчёт во внешний сервис cert.gov.kg.
 
     Ошибки не пробрасываются: пользователь должен получить файл, даже если сервис недоступен.
-    Возвращает True при успешной отправке.
+    Возвращает уведомление для пользователя; level == 'success' — отчёт отправлен.
     """
-    if not settings.cert_gov_api_url:
+    if not is_configured():
         logger.info('CERT_GOV_API_URL не задан, отчёт %s не отправлен', report.id)
-        return False
+        return Notice(level='warning', text='CERT: отчёт не отправлен — CERT_GOV_API_URL не задан')
 
     if not report.organization:
         logger.warning('У отчёта %s не указана организация, в cert.gov.kg не отправлен', report.id)
-        return False
+        return Notice(level='warning', text='CERT: отчёт не отправлен — не указана организация')
 
     body = {
         'username': report.user.username if report.user else '',
@@ -57,7 +62,8 @@ async def send_report_pdf(report, filename: str, pdf: bytes) -> bool:
         else:
             detail = response.text if response is not None else '-'
         logger.error('Не удалось отправить отчёт %s в cert.gov.kg: %r (ответ: %s)', report.id, err, detail)
-        return False
+        reason = f'HTTP {response.status_code}' if response is not None else (str(err) or err.__class__.__name__)
+        return Notice(level='error', text=f'CERT: не удалось отправить отчёт: {reason}')
 
     logger.info('Отчёт %s отправлен в cert.gov.kg', report.id)
-    return True
+    return Notice(level='success', text='CERT: отчёт отправлен')

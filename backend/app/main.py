@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.db import engine
 from app.logging_setup import setup_logging
-from app.routers import analytics, auth, directories, monthly, reports
+from app.routers import analytics, auth, directories, incidents, ip_check, monthly, reports
 from app.schemas import HealthOut
 
 setup_logging()
@@ -41,6 +41,8 @@ for module_router in (
     auth.events_router,
     directories.router,
     reports.router,
+    incidents.router,
+    ip_check.router,
     analytics.router,
     monthly.router,
 ):

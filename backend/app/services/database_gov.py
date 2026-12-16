@@ -30,6 +30,10 @@ def _base_url():
     return settings.database_gov_api_url.rstrip('/')
 
 
+def is_configured() -> bool:
+    return bool(_base_url())
+
+
 def _format_detail(detail):
     if isinstance(detail, dict):
         # ошибки валидации модели: {"поле": ["сообщение", ...]}
@@ -164,7 +168,8 @@ async def send_report_cti(report) -> list[Notice]:
         if not cves:
             return notices
 
-    signature = (report.data_or_payload or '').strip() or None
+    # сигнатура — отдельный payload, а если его нет — поле Data/Payload
+    signature = (getattr(report, 'payload', '') or report.data_or_payload or '').strip() or None
     description = (report.short_description or '').strip()
     response_measures = (report.response_actions or '').strip()
 

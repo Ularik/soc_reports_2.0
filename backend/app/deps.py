@@ -5,7 +5,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import User
-from app.repositories import OrganizationRepository, PatternRepository, ReportRepository, UserRepository
+from app.repositories import (
+    AttributeTypeRepository,
+    IncidentRepository,
+    OrganizationRepository,
+    PatternRepository,
+    ReportRepository,
+    TagRepository,
+    UserRepository,
+)
 from app.security import decode_access_token
 
 COOKIE_NAME = 'access_token'
@@ -30,10 +38,25 @@ async def get_report_repository(db: DbSession) -> ReportRepository:
     return ReportRepository(db)
 
 
+async def get_incident_repository(db: DbSession) -> IncidentRepository:
+    return IncidentRepository(db)
+
+
+async def get_tag_repository(db: DbSession) -> TagRepository:
+    return TagRepository(db)
+
+
+async def get_attribute_type_repository(db: DbSession) -> AttributeTypeRepository:
+    return AttributeTypeRepository(db)
+
+
 UserRepo = Annotated[UserRepository, Depends(get_user_repository)]
 OrganizationRepo = Annotated[OrganizationRepository, Depends(get_organization_repository)]
 PatternRepo = Annotated[PatternRepository, Depends(get_pattern_repository)]
 ReportRepo = Annotated[ReportRepository, Depends(get_report_repository)]
+IncidentRepo = Annotated[IncidentRepository, Depends(get_incident_repository)]
+TagRepo = Annotated[TagRepository, Depends(get_tag_repository)]
+AttributeTypeRepo = Annotated[AttributeTypeRepository, Depends(get_attribute_type_repository)]
 
 
 async def get_current_user(request: Request, users: UserRepo) -> User:

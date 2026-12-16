@@ -1,12 +1,16 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { ApiError, FIELD_LABELS, apiGet, apiSend, downloadFile } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import type { Notice, Organization, Pattern, Report } from '@/lib/types';
+import type { Incident, Organization, Pattern, ReportCreated } from '@/lib/types';
+import AbuseIpPanel, { type AbuseIpRequest } from './AbuseIpPanel';
 import { useApp } from './AppProvider';
 import Field from './Field';
+import LastReportPanel from './LastReportPanel';
 import SameIpPanel from './SameIpPanel';
+import TagInput from './TagInput';
 
 const EMPTY = {
   detection_date: '',
@@ -16,6 +20,7 @@ const EMPTY = {
   attack_type: '',
   source_ip: '',
   destination_ip: '',
+  destination_port: '',
   detection_tool: '',
   cve: '',
   host: '',
@@ -25,6 +30,7 @@ const EMPTY = {
   potential_impact: '',
   risk_assessment: 'Низкая',
   data_or_payload: '',
+  payload: '',
   response_actions: '',
 };
 
@@ -49,14 +55,50 @@ function validateRequired(form: FormState): Record<string, string> {
   return errors;
 }
 
-export default function ReportForm() {
+/** Ключевые поля инцидента -> начальные значения формы отчёта к нему. */
+function fromIncident(incident: Incident): FormState {
+  return {
+    ...EMPTY,
+    organization_id: incident.organization ? String(incident.organization.id) : '',
+    source_ip: incident.source_ip,
+    destination_ip: incident.destination_ip,
+    destination_port: incident.destination_port === null ? '' : String(incident.destination_port),
+    attack_type: incident.attack_type ?? '',
+    detection_tool: incident.detection_tool,
+    risk_assessment: incident.severity,
+  };
+}
+
+/**
+ * Без incident — новый отчёт: попадает в подходящий инцидент, сразу отправляется в базу киберугроз,
+ *   скачивается PDF (и отправляется в CERT).
+ * С incident — отчёт к этому инциденту (из его карточки): ключевые поля заполнены, Data и Payload раздельно,
+ *   ничего не отправляется и не скачивается — отправка кнопками на странице инцидента.
+ */
+export default function ReportForm({ incident }: { incident?: Incident }) {
+  const isIncident = Boolean(incident);
+  const router = useRouter();
   const { meta, user, notify } = useApp();
-  const [form, setForm] = useState<FormState>(EMPTY);
+  const [form, setForm] = useState<FormState>(() => (incident ? fromIncident(incident) : EMPTY));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [patterns, setPatterns] = useState<Pattern[]>([]);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [sameIpRefresh, setSameIpRefresh] = useState(0);
+  const [lastResult, setLastResult] = useState<ReportCreated | null>(null);
+  const [abuseCheck, setAbuseCheck] = useState<AbuseIpRequest | null>(null);
+
+  // «Проверить» у источника угрозы: репутация IP в AbuseIPDB
+  function checkSourceIp() {
+    const ip = form.source_ip.trim();
+    if (!ip) {
+      setErrors((e) => ({ ...e, source_ip: 'Введите IP для проверки.' }));
+      document.getElementById('source_ip')?.focus();
+      return;
+    }
+    setAbuseCheck((prev) => ({ ip, n: (prev?.n ?? 0) + 1 }));
+  }
 
   useEffect(() => {
     apiGet<Organization[]>('/organizations').then(setOrganizations).catch(() => undefined);
@@ -128,6 +170,7 @@ export default function ReportForm() {
       return;
     }
     setSaving(true);
+    const what = 'отчет';
     const patternName = form.pattern.trim();
     const { pattern: _pattern, organization_id, ...rest } = form;
     const body = {
@@ -138,13 +181,25 @@ export default function ReportForm() {
       // поле скрыто для выбранного средства обнаружения — не отправляем
       cve: showHost ? '' : form.cve,
       host: showHost ? form.host : '',
+      destination_port: form.destination_port.trim() || null,
+      tags,
+      ...(incident ? { incident_id: incident.id, auto_send: false } : {}),
     };
     try {
-      const result = await apiSend<{ report: Report; notices: Notice[] }>('POST', '/reports', body);
+      if (incident) {
+        const result = await apiSend<ReportCreated>('POST', '/reports', body);
+        notify(result.notices);
+        router.push(`/incidents/${incident.id}`);
+        return;
+      }
+      const result = await apiSend<ReportCreated>('POST', '/reports', body);
       notify(result.notices);
       downloadFile(`/reports/${result.report.id}/pdf`);
+      setLastResult(result);
       setForm(EMPTY);
+      setTags([]);
       setErrors({});
+      setAbuseCheck(null);
       setSameIpRefresh((n) => n + 1);
       if (!selectedPattern && patternName) loadPatterns();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -154,9 +209,9 @@ export default function ReportForm() {
         const patternError = fieldErrors.pattern_id || fieldErrors.pattern_name;
         if (patternError) fieldErrors.pattern = patternError;
         setErrors(fieldErrors);
-        notify({ level: 'error', text: `Не удалось создать отчет. ${err.message}` });
+        notify({ level: 'error', text: `Не удалось создать ${what}. ${err.message}` });
       } else {
-        notify({ level: 'error', text: 'Не удалось создать отчет: сервер недоступен' });
+        notify({ level: 'error', text: `Не удалось создать ${what}: сервер недоступен` });
       }
     } finally {
       setSaving(false);
@@ -190,8 +245,14 @@ export default function ReportForm() {
     <div className="layout-with-aside">
       <div className="card">
         <div className="card-header card-header-primary">
-          <h2>Создание нового отчета</h2>
+          <h2>{incident ? `Новый отчёт к инциденту #${incident.id}` : 'Создание нового отчета'}</h2>
         </div>
+        {incident && (
+          <p className="hint form-note">
+            {incident.title}. Отчёт в CERT и запись в базу киберугроз автоматически не отправляются — их можно
+            отправить кнопками на странице инцидента.
+          </p>
+        )}
         <form className="card-body form-grid" onSubmit={submit} noValidate>
           <Field label="Пользователь" htmlFor="user">
             <input id="user" className="input" value={user?.display_name ?? ''} readOnly disabled />
@@ -232,6 +293,8 @@ export default function ReportForm() {
 
           <Field label="Организация" htmlFor="organization_id" error={errors.organization_id} required>
             <select id="organization_id" className="input" value={form.organization_id}
+                    disabled={Boolean(incident?.organization)}
+                    title={incident?.organization ? 'Организация инцидента' : undefined}
                     onChange={(e) => set('organization_id', e.target.value)}>
               <option value="">— выбрать —</option>
               {organizations.map((o) => (
@@ -247,11 +310,22 @@ export default function ReportForm() {
           </Field>
 
           <Field label="Источник угрозы" htmlFor="source_ip" error={errors.source_ip} required>
-            {input('source_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
+            <div className="input-group">
+              {input('source_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
+              <button type="button" className="btn btn-outline" onClick={checkSourceIp}
+                      title="Проверить репутацию IP в AbuseIPDB">
+                Проверить
+              </button>
+            </div>
           </Field>
 
           <Field label="Адрес назначения" htmlFor="destination_ip" error={errors.destination_ip} required>
             {input('destination_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
+          </Field>
+
+          <Field label="Порт назначения" htmlFor="destination_port" error={errors.destination_port}
+                 hint="Например 443 или 443/tcp">
+            {input('destination_port', { inputMode: 'numeric', maxLength: 12, placeholder: '0–65535' })}
           </Field>
 
           {showHost ? (
@@ -302,11 +376,30 @@ export default function ReportForm() {
               ))}
             </select>
           </Field>
-          <div className="field" />
 
-          <Field label={showHost ? 'Payload' : 'Data'} htmlFor="data_or_payload" error={errors.data_or_payload} wide>
-            {textarea('data_or_payload', { rows: 3, className: 'input mono' })}
+          <Field label="Теги инцидента" htmlFor="tags" error={errors.tags}
+                 hint="Enter или запятая — добавить тег">
+            <TagInput id="tags" value={tags} onChange={(next) => {
+              setTags(next);
+              if (errors.tags) setErrors((e) => ({ ...e, tags: '' }));
+            }} />
           </Field>
+
+          {isIncident ? (
+            <>
+              <Field label="Data" htmlFor="data_or_payload" error={errors.data_or_payload} wide>
+                {textarea('data_or_payload', { rows: 3, className: 'input mono' })}
+              </Field>
+              <Field label="Payload" htmlFor="payload" error={errors.payload} wide
+                     hint="Уходит в базу киберугроз как сигнатура CVE">
+                {textarea('payload', { rows: 3, className: 'input mono' })}
+              </Field>
+            </>
+          ) : (
+            <Field label={showHost ? 'Payload' : 'Data'} htmlFor="data_or_payload" error={errors.data_or_payload} wide>
+              {textarea('data_or_payload', { rows: 3, className: 'input mono' })}
+            </Field>
+          )}
 
           <Field label="Реагирование на инцидент" htmlFor="response_actions" error={errors.response_actions} wide>
             {textarea('response_actions', { rows: 3, onFocus: responseFocus, onKeyDown: responseKeyDown })}
@@ -320,7 +413,16 @@ export default function ReportForm() {
         </form>
       </div>
 
-      <aside>
+      <aside className="aside-stack">
+        {lastResult && <LastReportPanel result={lastResult} onClose={() => setLastResult(null)} />}
+        {abuseCheck && (
+          <AbuseIpPanel
+            request={abuseCheck}
+            currentCountry={form.country}
+            onUseCountry={(code) => set('country', code)}
+            onClose={() => setAbuseCheck(null)}
+          />
+        )}
         <SameIpPanel ip={form.source_ip} refreshKey={sameIpRefresh} />
       </aside>
     </div>

@@ -10,6 +10,15 @@ export const FIELD_LABELS: Record<string, string> = {
   attack_type: 'Тип угрозы',
   source_ip: 'Источник угрозы',
   destination_ip: 'Адрес назначения',
+  destination_port: 'Порт назначения',
+  incident_id: 'Инцидент',
+  attributes: 'Атрибуты',
+  value: 'Значение атрибута',
+  tags: 'Теги',
+  title: 'Название',
+  status: 'Статус',
+  severity: 'Критичность',
+  fields: 'Поля корреляции',
   detection_tool: 'Средство обнаружения',
   cve: 'CVE',
   host: 'Host',
@@ -19,6 +28,7 @@ export const FIELD_LABELS: Record<string, string> = {
   potential_impact: 'Потенциальные последствия',
   risk_assessment: 'Критичность',
   data_or_payload: 'Data / payload',
+  payload: 'Payload',
   response_actions: 'Реагирование на инцидент',
   name: 'Название',
   name_en: 'Название (англ.)',
@@ -28,7 +38,7 @@ export const FIELD_LABELS: Record<string, string> = {
   password: 'Пароль',
 };
 
-interface ValidationItem {
+export interface ValidationItem {
   loc: (string | number)[];
   msg: string;
   type?: string;
@@ -38,11 +48,15 @@ export class ApiError extends Error {
   status: number;
   /** ошибки по полям из ответа 422: {поле: сообщение} */
   fieldErrors: Record<string, string>;
+  /** ошибки 422 целиком: loc с индексами элементов списков (['body', 'attributes', 1, 'value']) */
+  validation: { loc: (string | number)[]; message: string }[];
 
-  constructor(status: number, message: string, fieldErrors: Record<string, string> = {}) {
+  constructor(status: number, message: string, fieldErrors: Record<string, string> = {},
+              validation: { loc: (string | number)[]; message: string }[] = []) {
     super(message);
     this.status = status;
     this.fieldErrors = fieldErrors;
+    this.validation = validation;
   }
 }
 
@@ -76,11 +90,14 @@ async function parseError(res: Response): Promise<ApiError> {
   if (Array.isArray(detail)) {
     const fieldErrors: Record<string, string> = {};
     for (const item of detail as ValidationItem[]) {
-      const field = String(item.loc[item.loc.length - 1]);
+      // ошибка элемента списка (['body', 'tags', 0]) относится к самому полю
+      const named = item.loc.filter((part) => typeof part === 'string');
+      const field = String(named[named.length - 1] ?? item.loc[item.loc.length - 1]);
       fieldErrors[field] ??= translateMessage(item);
     }
     const names = Object.keys(fieldErrors).map((f) => FIELD_LABELS[f] ?? f);
-    return new ApiError(res.status, `Проверьте поля: ${names.join(', ')}`, fieldErrors);
+    const validation = (detail as ValidationItem[]).map((item) => ({ loc: item.loc, message: translateMessage(item) }));
+    return new ApiError(res.status, `Проверьте поля: ${names.join(', ')}`, fieldErrors, validation);
   }
   return new ApiError(res.status, typeof detail === 'string' ? detail : `Ошибка ${res.status}`);
 }
@@ -107,7 +124,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const apiGet = <T>(path: string, signal?: AbortSignal) => api<T>(path, { signal });
 
-export const apiSend = <T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) =>
+export const apiSend = <T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown) =>
   api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 /** query-строка без пустых значений */

@@ -1,5 +1,6 @@
 import os
 import re
+from collections.abc import Sequence
 from io import BytesIO
 from xml.sax.saxutils import escape
 
@@ -54,38 +55,60 @@ def report_pdf_filename(report) -> str:
     return re.sub(r'(?u)[^-\w.]', '', name.strip().replace(' ', '_'))
 
 
-def build_report_pdf(report) -> bytes:
-    """PDF-отчёт по инциденту."""
+def _address(ip, port) -> str:
+    """'10.0.0.1:443', '[2001:db8::1]:443' или просто IP, если порт не указан."""
+    if port is None:
+        return str(ip)
+    return f'[{ip}]:{port}' if ':' in str(ip) else f'{ip}:{port}'
+
+
+def report_rows(report, tags: Sequence[str] = ()) -> list[tuple[str, str, bool]]:
+    """Строки таблицы PDF: (поле, значение, многострочное)."""
+    payload = (getattr(report, 'payload', '') or '').strip()
+    # отдельный payload есть — поле data_or_payload это Data; иначе как раньше: у WAF (с host) это Payload
+    data_label = 'Data' if payload or not report.host else 'Payload'
+
+    rows = [('Дата и время', localtime(report.detection_date).strftime('%Y-%m-%d %H:%M:%S'), False)]
+    if getattr(report, 'incident_id', None):
+        rows.append(('Инцидент', f'#{report.incident_id}', False))
+    rows += [
+        ('Тип угрозы', report.attack_type, False),
+        ('Источник угрозы', report.source_ip, False),
+        ('Страна', report.country, False),
+        ('Адрес назначения', _address(report.destination_ip, getattr(report, 'destination_port', None)), False),
+    ]
+    if report.host:
+        rows.append(('Host', report.host, False))
+    if report.cve:
+        rows.append(('CVE', report.cve, False))
+    rows += [
+        ('Средство обнаружения', report.detection_tool, False),
+        ('Краткое описание', report.short_description, True),
+        ('Методы атаки', report.methods, False),
+        ('Протоколы и порты', report.protocols_ports, False),
+        ('Критичность', report.risk_assessment, False),
+        ('Потенциальные последствия', report.potential_impact, True),
+        (data_label, report.data_or_payload, True),
+    ]
+    if payload:
+        rows.append(('Payload', payload, True))
+    rows.append(('Реагирование на инцидент', report.response_actions, True))
+    if tags:
+        rows.append(('Теги', ', '.join(tags), False))
+    return rows
+
+
+def build_report_pdf(report, tags: Sequence[str] = ()) -> bytes:
+    """PDF-отчёт по инциденту. tags — теги инцидента отчёта (например TLP)."""
     font_name = _register_font()
     styles = getSampleStyleSheet()
     styles['Title'].fontName = font_name
     styles['Normal'].fontName = font_name
     cell = ParagraphStyle('CellStyle', fontName=font_name, fontSize=10, leading=12, wordWrap='LTR')
 
-    def row(label, value, multiline=False):
-        return [_paragraph(label, cell), _paragraph(value, cell, multiline)]
-
-    detected_at = localtime(report.detection_date)
-
-    data = [
-        row('Поле', 'Значение'),
-        row('Дата и время', detected_at.strftime('%Y-%m-%d %H:%M:%S')),
-        row('Тип угрозы', report.attack_type),
-        row('Источник угрозы', report.source_ip),
-        row('Адрес назначения', report.destination_ip),
-        row('Средство обнаружения', report.detection_tool),
-        row('Краткое описание', report.short_description, multiline=True),
-        row('Методы атаки', report.methods),
-        row('Протоколы и порты', report.protocols_ports),
-        row('Критичность', report.risk_assessment),
-        row('Потенциальные последствия', report.potential_impact, multiline=True),
-        row('Payload' if report.host else 'Data', report.data_or_payload, multiline=True),
-        row('Реагирование на инцидент', report.response_actions, multiline=True),
-    ]
-    if report.detection_tool == 'WAF' and report.host:
-        data.insert(4, row('Host', report.host))
-    elif report.detection_tool == 'IPS' and report.cve:
-        data.insert(4, row('CVE', report.cve))
+    data = [[_paragraph('Поле', cell), _paragraph('Значение', cell)]]
+    data += [[_paragraph(label, cell), _paragraph(value, cell, multiline)]
+             for label, value, multiline in report_rows(report, tags)]
 
     table = Table(data, colWidths=[150, 330])
     table.setStyle(TableStyle([

@@ -15,6 +15,12 @@ const DEFAULT_META: Meta = {
     { value: 'SIEM', label: 'SIEM' },
     { value: 'Other', label: 'Другое' },
   ],
+  incident_statuses: [
+    { value: 'new', label: 'Новый' },
+    { value: 'in_progress', label: 'В работе' },
+    { value: 'resolved', label: 'Закрыт' },
+    { value: 'false_positive', label: 'Ложное срабатывание' },
+  ],
 };
 
 interface Toast extends Notice {

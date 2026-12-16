@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException, status
 
 from app.config import settings
-from app.constants import DETECTION_TOOLS, RISK_LEVELS
+from app.constants import DETECTION_TOOLS, INCIDENT_STATUSES, RISK_LEVELS
 from app.deps import CurrentUser, OrganizationRepo, PatternRepo, StaffUser
 from app.models import Organization, Pattern
 from app.repositories import ConflictError, OrganizationRepository, PatternRepository
@@ -20,6 +20,7 @@ async def meta():
         'time_zone': settings.time_zone,
         'risk_levels': RISK_LEVELS,
         'detection_tools': [{'value': k, 'label': v} for k, v in DETECTION_TOOLS.items()],
+        'incident_statuses': [{'value': k, 'label': v} for k, v in INCIDENT_STATUSES.items()],
     }
 
 

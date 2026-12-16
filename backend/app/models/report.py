@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.constants import DEFAULT_RISK
@@ -13,7 +13,7 @@ from app.timeutils import now_utc
 
 
 class Report(Base):
-    """Инцидент."""
+    """Отчёт об атаке. Несколько отчётов могут относиться к одному инциденту (app/models/incident.py)."""
     __tablename__ = 'reports_report'
     __table_args__ = (
         Index('reports_report_user_id_0a19e61e', 'user_id'),
@@ -21,6 +21,7 @@ class Report(Base):
         Index('reports_report_pattern_id_643388cc', 'pattern_id'),
         # нет в Django-схеме, добавляется миграцией 0002 (фильтры по периоду везде идут по этому полю)
         Index('reports_report_detection_date_idx', 'detection_date'),
+        Index('reports_report_incident_id_idx', 'incident_id'),
     )
 
     id: Mapped[int] = pk_column()
@@ -44,9 +45,19 @@ class Report(Base):
     potential_impact: Mapped[str] = mapped_column(Text, default='')
     risk_assessment: Mapped[str] = mapped_column(String(12), default=DEFAULT_RISK)
     data_or_payload: Mapped[str] = mapped_column(Text, default='')
+    # миграция 0007: payload отдельно от Data (форма создания инцидента); у старых отчётов пустой
+    payload: Mapped[str] = mapped_column(Text, default='', server_default='')
     response_actions: Mapped[str] = mapped_column(Text, default='')
     created_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     pdf_file: Mapped[str] = mapped_column(String(100), default='')
+    # новые поля (миграция 0004); у отчётов, созданных до неё, пустые
+    destination_port: Mapped[int | None] = mapped_column(Integer)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey('incidents.id', ondelete='SET NULL'))
+    # миграция 0005: False — отчёт не отправляется автоматически (создан вместе с инцидентом напрямую),
+    # во внешние сервисы его отправляют кнопкой; *_sent_at — время последней успешной отправки
+    auto_send: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    database_gov_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cert_gov_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # В async ленивая загрузка невозможна: user и organization нужны почти везде — грузятся JOIN-ом,
     # pattern не читается (только присваивается при создании) — обращение к незагруженному = ошибка.
