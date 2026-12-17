@@ -11,8 +11,9 @@ from collections.abc import Sequence
 
 import httpx
 
+from app import normalize
 from app.config import settings
-from app.constants import ATTRIBUTE_TYPES
+from app.constants import ATTRIBUTE_TYPES, MISP_EXCLUDED_TYPES
 from app.models import Incident, IncidentAttribute
 from app.schemas import Notice
 from app.timeutils import localtime
@@ -55,6 +56,16 @@ def _attribute(attribute: IncidentAttribute) -> dict:
     }
 
 
+def event_tags(incident: Incident) -> list[str]:
+    """Теги события: теги инцидента и тип атаки тегом 'attack-type:<тип>' (атрибутом он не хранится)."""
+    names = [tag.name for tag in incident.tags]
+    if incident.attack_type and incident.attack_type.strip():
+        attack_tag = normalize.tag(f'attack-type:{incident.attack_type}')
+        if attack_tag not in names:
+            names.append(attack_tag)
+    return names
+
+
 def build_event(incident: Incident, attributes: Sequence[IncidentAttribute]) -> dict:
     """Тело события MISP по инциденту."""
     return {
@@ -65,8 +76,8 @@ def build_event(incident: Incident, attributes: Sequence[IncidentAttribute]) -> 
         'analysis': ANALYSIS.get(incident.status, '0'),
         'distribution': DISTRIBUTION,
         'published': False,
-        'Attribute': [_attribute(attribute) for attribute in attributes],
-        'Tag': [{'name': tag.name} for tag in incident.tags],
+        'Attribute': [_attribute(a) for a in attributes if a.type not in MISP_EXCLUDED_TYPES],
+        'Tag': [{'name': name} for name in event_tags(incident)],
     }
 
 

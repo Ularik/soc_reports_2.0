@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.config import settings
+from app.models import Report, ReportAttribute
 from app.services import database_gov
 from app.services.database_gov import send_black_list_ip, send_report_cti
 
@@ -14,18 +15,18 @@ BASE_URL = 'https://base.example.test'
 TOKEN = 'jwt-token'
 
 
-def make_report(**overrides):
-    data = {
+def make_report(country='RU', cves=('CVE-2021-41773',), payloads=(), comment='Попытка эксплуатации',
+                data='GET /cgi-bin/.%2e/.%2e/etc/passwd', **overrides):
+    data_ = {
         'id': 1,
         'source_ip': '10.0.0.1',
-        'country': 'RU',
         'detection_date': datetime(2026, 12, 11, 2, 44, 25, tzinfo=timezone.utc),
-        'cve': 'CVE-2021-41773',
-        'data_or_payload': 'GET /cgi-bin/.%2e/.%2e/etc/passwd',
-        'short_description': 'Попытка эксплуатации',
-        'response_actions': '1) Заблокировать IP',
     }
-    return SimpleNamespace(**{**data, **overrides})
+    pairs = [('country', country)] if country else []
+    pairs += [('vulnerability', cve) for cve in cves] + [('payload', payload) for payload in payloads]
+    pairs += [(type_, value) for type_, value in (('data', data), ('comment', comment)) if value]
+    attributes = [ReportAttribute(type=t, value=v, value_normalized=v.lower()) for t, v in pairs]
+    return Report(**{**data_, **overrides}, attributes=attributes)
 
 
 @pytest.fixture
@@ -125,20 +126,20 @@ async def test_report_cti_sends_each_cve(gov):
     gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(
         201 if json.loads(r.content)['cve'] in created else 200, json={})
 
-    notices = await send_report_cti(make_report(cve='cve-2021-41773, CVE-2021-42013; bad-cve CVE-2021-41773'))
+    notices = await send_report_cti(make_report(cves=('CVE-2021-41773', 'CVE-2021-42013')))
 
     sent = bodies(gov, '/api/cti/threat-list')
     assert sorted(b['cve'] for b in sent) == ['CVE-2021-41773', 'CVE-2021-42013']
     assert sent[0] == {
         'cve': sent[0]['cve'],
         'signature': 'GET /cgi-bin/.%2e/.%2e/etc/passwd',
+        # описание и меры реагирования — комментарий отчёта
         'description': 'Попытка эксплуатации',
-        'response_measures': '1) Заблокировать IP',
+        'response_measures': 'Попытка эксплуатации',
     }
     assert all(r.headers['Authorization'] == f'Bearer {TOKEN}'
                for r in gov.calls if r.url.path == '/api/cti/threat-list')
     texts = [(n.level, n.text) for n in notices]
-    assert texts[0][0] == 'warning' and 'BAD-CVE' in texts[0][1]
     assert ('success', 'База сигнатур: созданы записи: CVE-2021-41773') in texts
     assert ('success', 'База сигнатур: уже были в базе, записи обновлены: CVE-2021-42013') in texts
 
@@ -148,14 +149,21 @@ async def test_report_cti_partial_failure(gov):
         httpx.Response(500, text='boom') if json.loads(r.content)['cve'] == 'CVE-2021-42013'
         else httpx.Response(201, json={}))
 
-    notices = await send_report_cti(make_report(cve='CVE-2021-41773, CVE-2021-42013'))
+    notices = await send_report_cti(make_report(cves=('CVE-2021-41773', 'CVE-2021-42013')))
     levels = {n.text: n.level for n in notices}
     assert levels['База сигнатур: созданы записи: CVE-2021-41773'] == 'success'
     assert any(level == 'error' and 'CVE-2021-42013' in text for text, level in levels.items())
 
 
 async def test_report_cti_without_cve_or_required_fields(gov):
-    assert await send_report_cti(make_report(cve='')) == []
-    notices = await send_report_cti(make_report(response_actions=''))
+    assert await send_report_cti(make_report(cves=())) == []
+    notices = await send_report_cti(make_report(comment=''))
     assert notices[0].level == 'warning'
     assert gov.calls == []
+
+
+async def test_report_cti_signature_from_payload_attributes(gov):
+    gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(201, json={})
+    await send_report_cti(make_report(payloads=('GET /a', 'GET /b')))
+    [body] = bodies(gov, '/api/cti/threat-list')
+    assert body['signature'] == 'GET /a\nGET /b'

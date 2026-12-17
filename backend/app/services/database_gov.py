@@ -5,7 +5,6 @@ CVE — по паре CVE + сигнатура), поэтому повторна
 """
 import asyncio
 import logging
-import re
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -19,7 +18,6 @@ logger = logging.getLogger('reports')
 TIMEOUT = 10
 # сервис принимает даты по Бишкеку без указания пояса
 SERVICE_TZ = ZoneInfo('Asia/Bishkek')
-CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,}$')
 
 
 class DatabaseGovError(Exception):
@@ -94,16 +92,6 @@ async def _post(path, body):
         raise DatabaseGovError(_error_text(err)) from err
 
 
-def split_cves(value):
-    """'cve-2021-41773, CVE-2021-42013' -> ['CVE-2021-41773', 'CVE-2021-42013'] (без повторов)."""
-    result = []
-    for item in re.split(r'[,;\s]+', value or ''):
-        item = item.strip().upper()
-        if item and item not in result:
-            result.append(item)
-    return result
-
-
 def format_attack_date(value):
     """datetime -> 'YYYY-MM-DDTHH:MM:SS' по Бишкеку (UTC+6), без пояса и долей секунды."""
     value = localtime(value).astimezone(SERVICE_TZ)
@@ -121,7 +109,8 @@ async def send_black_list_ip(report) -> list[Notice]:
         return []
 
     ip = report.source_ip
-    country = (report.country or '').strip()
+    # страна — атрибут отчёта; если их несколько, сервису уходит первая
+    country = next(iter(report.values('country')), '')
     if not country:
         # country_source в сервисе обязателен
         logger.warning('У отчёта %s не указана страна, IP %s не отправлен в базу киберугроз', report.id, ip)
@@ -145,12 +134,13 @@ async def send_black_list_ip(report) -> list[Notice]:
 
 
 async def send_report_cti(report) -> list[Notice]:
-    """Создаёт записи threat-list по отчёту: по одной на каждую CVE отчёта.
+    """Создаёт записи threat-list по отчёту: по одной на каждый атрибут CVE отчёта.
 
-    Сигнатура — весь payload отчёта, описание и меры реагирования — краткое описание
-    и реагирование из отчёта. Если CVE в отчёте нет, ничего не отправляется.
+    Сигнатура — атрибуты Payload (если их нет — Data), описание и меры реагирования — комментарий отчёта.
+    Если CVE в отчёте нет, ничего не отправляется.
     """
-    cves = split_cves(report.cve)
+    # атрибуты CVE уже нормализованы (CVE-ГГГГ-NNNN) и без повторов
+    cves = report.values('vulnerability')
     if not cves:
         logger.info('В отчёте %s нет CVE — в базу сигнатур ничего не отправлено', report.id)
         return []
@@ -159,26 +149,13 @@ async def send_report_cti(report) -> list[Notice]:
         return []
 
     notices = []
-    invalid = [cve for cve in cves if not CVE_RE.match(cve)]
-    if invalid:
-        logger.warning('Отчёт %s: CVE неверного формата пропущены: %s', report.id, ', '.join(invalid))
-        notices.append(Notice(level='warning', text='База сигнатур: пропущены CVE неверного формата '
-                                                    f'(ожидается CVE-ГГГГ-NNNN): {", ".join(invalid)}'))
-        cves = [cve for cve in cves if cve not in invalid]
-        if not cves:
-            return notices
-
-    # сигнатура — отдельный payload, а если его нет — поле Data/Payload
-    signature = (getattr(report, 'payload', '') or report.data_or_payload or '').strip() or None
-    description = (report.short_description or '').strip()
-    response_measures = (report.response_actions or '').strip()
-
-    if not description or not response_measures:
-        # оба поля в сервисе обязательны
-        logger.warning('В отчёте %s не заполнено краткое описание или реагирование, CVE не отправлены',
-                       report.id)
+    signature = '\n'.join(report.values('payload') or report.values('data')).strip() or None
+    # описание и меры реагирования в сервисе обязательны — оба из комментария отчёта
+    description = response_measures = report.comment.strip()
+    if not description:
+        logger.warning('В отчёте %s нет комментария, CVE не отправлены', report.id)
         notices.append(Notice(level='warning', text='База сигнатур: запись не создана — '
-                                                    'не заполнено краткое описание или реагирование'))
+                                                    'в отчёте нет комментария (описание и реагирование)'))
         return notices
 
     async def send(cve):

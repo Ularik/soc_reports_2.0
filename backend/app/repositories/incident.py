@@ -2,7 +2,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.constants import INCIDENT_CLOSED_STATUSES
@@ -98,6 +98,24 @@ class IncidentRepository(SQLAlchemyRepository[Incident]):
         )
         return result.all()
 
+    async def last_direct_with_attack_type(self, attack_type: str) -> Incident | None:
+        """Последний инцидент с этим типом угрозы, созданный напрямую (без отчётов)."""
+        result = await self.session.scalars(
+            select(Incident)
+            .where(func.lower(Incident.attack_type) == attack_type.lower(), Incident.reports_count == 0)
+            .order_by(Incident.created_at.desc(), Incident.id.desc()).limit(1)
+        )
+        return result.first()
+
+    async def attack_types(self) -> list[tuple[str, datetime]]:
+        """[(тип угрозы, когда последний раз создан инцидент с ним)]."""
+        result = await self.session.execute(
+            select(Incident.attack_type, func.max(Incident.created_at))
+            .where(Incident.attack_type.is_not(None), Incident.attack_type != '')
+            .group_by(Incident.attack_type)
+        )
+        return [tuple(row) for row in result]
+
     # --- атрибуты и корреляция ---
 
     async def attributes_of(self, incident_id: int) -> Sequence[IncidentAttribute]:
@@ -129,12 +147,18 @@ class IncidentRepository(SQLAlchemyRepository[Incident]):
         )
 
     async def with_ip(self, ip: str, exclude_id: int | None = None) -> list[tuple[int, str]]:
-        """[(id инцидента, тип атрибута)] — инциденты, где этот IP встречается как источник или назначение."""
-        query = select(IncidentAttribute.incident_id, IncidentAttribute.type).where(
-            IncidentAttribute.correlation_group == 'ip', IncidentAttribute.value_normalized == ip)
+        """[(id инцидента, 'source' | 'destination')] — инциденты, где этот IP — источник или назначение."""
+        query = select(Incident.id, Incident.source_ip, Incident.destination_ip).where(
+            or_(Incident.source_ip == ip, Incident.destination_ip == ip))
         if exclude_id is not None:
-            query = query.where(IncidentAttribute.incident_id != exclude_id)
-        return [tuple(row) for row in await self.session.execute(query)]
+            query = query.where(Incident.id != exclude_id)
+        result = []
+        for incident_id, source, destination in await self.session.execute(query):
+            if str(source) == ip:
+                result.append((incident_id, 'source'))
+            if str(destination) == ip:
+                result.append((incident_id, 'destination'))
+        return result
 
     async def correlated(self, incident_id: int, limit: int = 1000) -> list[tuple[int, str, str, str]]:
         """[(id другого инцидента, тип моего атрибута, тип совпавшего, значение)].

@@ -6,12 +6,11 @@ Django-проекта soc_reports: его база переводится миг
 """
 from app.models.incident import AttributeTypeSetting, Incident, IncidentAttribute, Tag, incident_tags
 from app.models.organization import Organization
-from app.models.pattern import Pattern
-from app.models.report import Report
+from app.models.report import Report, ReportAttribute
 from app.models.status_log import StatusLog
 from app.models.user import User
 
 __all__ = [
-    'AttributeTypeSetting', 'Incident', 'IncidentAttribute', 'Organization', 'Pattern', 'Report', 'StatusLog', 'Tag',
-    'User', 'incident_tags',
+    'AttributeTypeSetting', 'Incident', 'IncidentAttribute', 'Organization', 'Report', 'ReportAttribute',
+    'StatusLog', 'Tag', 'User', 'incident_tags',
 ]

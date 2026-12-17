@@ -30,13 +30,15 @@ from app.schemas.ip_check import AbuseIpCheck
 from app.schemas.meta import DetectionToolOption, HealthOut, MetaOut
 from app.schemas.monthly import MonthlyRow, PriorityUpdate, PriorityUpdateIn, PriorityUpdateResult
 from app.schemas.organization import OrganizationIn, OrganizationOut
-from app.schemas.pattern import PatternIn, PatternOut
 from app.schemas.report import (
+    ReportAttributeIn,
+    ReportAttributeOut,
     ReportCreate,
     ReportCreated,
     ReportListItem,
     ReportOut,
     ReportPage,
+    ReportPrefill,
     ReportSendResult,
     SameIpReport,
     SameIpToday,
@@ -48,11 +50,12 @@ __all__ = [
     'IncidentListItem', 'IncidentOut', 'IncidentPage', 'IncidentShort', 'IncidentStatus', 'IncidentTagsIn',
     'IncidentUpdate', 'TagOut',
     'ChartData', 'DetectionTool', 'DetectionToolOption', 'HealthOut', 'IpCountItem', 'IpCountry', 'IpCounts',
-    'LoginIn', 'MetaOut', 'MonthlyRow', 'Notice', 'ORMModel', 'OrganizationIn', 'OrganizationOut', 'PatternIn',
-    'PatternOut', 'PriorityUpdate', 'PriorityUpdateIn', 'PriorityUpdateResult', 'ReportCreate', 'ReportCreated',
+    'LoginIn', 'MetaOut', 'MonthlyRow', 'Notice', 'ORMModel', 'OrganizationIn', 'OrganizationOut',
+    'PriorityUpdate', 'PriorityUpdateIn', 'PriorityUpdateResult', 'ReportCreate', 'ReportCreated',
     'ReportListItem', 'ReportOut', 'ReportPage', 'RiskLevel', 'SameIpReport', 'SameIpToday', 'StatReport',
     'StatReportUser', 'IncidentCreate', 'ReportSendResult', 'IncidentAttributeIn', 'IncidentAttributeOut',
     'IncidentAttributes', 'IncidentAttributeUpdate', 'IncidentCreate', 'IncidentCreated',
     'IncidentSendResult', 'IncidentCorrelationField', 'IncidentCorrelationFieldsIn',
-    'SimilarIncident', 'UserCreateIn', 'UserOut', 'UserShort',
+    'SimilarIncident', 'UserCreateIn', 'UserOut', 'UserShort', 'ReportAttributeIn', 'ReportAttributeOut',
+    'ReportPrefill',
 ]

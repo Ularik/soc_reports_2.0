@@ -9,16 +9,30 @@ from app.deps import (
     CurrentUser,
     IncidentRepo,
     OrganizationRepo,
-    PatternRepo,
     ReportRepo,
     TagRepo,
 )
 from app.models import Report
 from app.repositories import ReportFilter, ReportRepository
-from app.schemas import Notice, ReportCreate, ReportCreated, ReportOut, ReportPage, ReportSendResult, SameIpToday
+from app.schemas import (
+    Notice,
+    ReportCreate,
+    ReportCreated,
+    ReportOut,
+    ReportPage,
+    ReportPrefill,
+    ReportSendResult,
+    SameIpToday,
+)
 from app.services.incidents import find_correlations
 from app.services.pdf import report_pdf_filename
-from app.services.reports import ReportValidationError, create_report, list_reports_page
+from app.services.reports import (
+    ReportValidationError,
+    create_report,
+    known_attack_types,
+    list_reports_page,
+    previous_by_attack_type,
+)
 from app.services.sending import (
     report_pdf,
     send_to_cert_gov,
@@ -36,9 +50,7 @@ def attachment(filename: str) -> str:
 
 def as_request_validation_error(err: ReportValidationError) -> RequestValidationError:
     """Ошибка сервиса -> 422 в формате FastAPI (с полем в loc), как ошибки валидации схемы."""
-    return RequestValidationError([{
-        'type': 'value_error', 'loc': ('body', err.field), 'msg': err.message, 'input': None,
-    }])
+    return RequestValidationError([{'type': 'value_error', 'loc': err.loc, 'msg': err.message, 'input': None}])
 
 
 def correlations_notice(correlations: list) -> Notice:
@@ -61,11 +73,11 @@ async def list_reports(
 
 
 @router.post('', response_model=ReportCreated, status_code=status.HTTP_201_CREATED)
-async def create(body: ReportCreate, reports: ReportRepo, patterns: PatternRepo, organizations: OrganizationRepo,
+async def create(body: ReportCreate, reports: ReportRepo, organizations: OrganizationRepo,
                  incidents: IncidentRepo, tags: TagRepo, user: CurrentUser):
     try:
         report, incident, incident_created = await create_report(
-            reports, patterns, organizations, incidents, tags, body, user)
+            reports, organizations, incidents, tags, body, user)
     except ReportValidationError as err:
         raise as_request_validation_error(err) from None
 
@@ -86,6 +98,18 @@ async def create(body: ReportCreate, reports: ReportRepo, patterns: PatternRepo,
         'correlations': correlations,
         'notices': notices,
     }
+
+
+@router.get('/attack-types', response_model=list[str])
+async def attack_types(reports: ReportRepo, incidents: IncidentRepo, _: CurrentUser):
+    """Типы угроз из отчётов и инцидентов (недавние первыми) — подсказки в форме отчёта."""
+    return await known_attack_types(reports, incidents)
+
+
+@router.get('/prefill', response_model=ReportPrefill | None)
+async def prefill(attack_type: str, reports: ReportRepo, incidents: IncidentRepo, _: CurrentUser):
+    """Последний отчёт или инцидент с этим типом угрозы (null — таких нет): им заполняется форма отчёта."""
+    return await previous_by_attack_type(reports, incidents, attack_type)
 
 
 @router.get('/same-ip-today', response_model=SameIpToday)

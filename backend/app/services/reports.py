@@ -1,25 +1,32 @@
 import math
 
-from app.models import Incident, Pattern, Report, User
+from app import normalize
+from app.constants import PREFILL_ATTRIBUTE_TYPES
+from app.models import Incident, Report, ReportAttribute, User
 from app.repositories import (
     IncidentRepository,
     OrganizationRepository,
-    PatternRepository,
     ReportFilter,
     ReportRepository,
     TagRepository,
 )
 from app.schemas.report import ReportCreate
-from app.services.incidents import attach_report
+from app.services.incidents import InvalidAttribute, attach_report, normalize_attribute
 
 PAGE_SIZE = 20
 
 
 class ReportValidationError(ValueError):
-    def __init__(self, field, message):
+    """Ошибка в данных отчёта; field — поле ('incident_id') или путь к нему (('attributes', 0, 'value'))."""
+
+    def __init__(self, field: str | tuple, message: str):
         super().__init__(message)
         self.field = field
         self.message = message
+
+    @property
+    def loc(self) -> tuple:
+        return ('body', *self.field) if isinstance(self.field, tuple) else ('body', self.field)
 
 
 async def list_reports_page(reports: ReportRepository, flt: ReportFilter, page: int, page_size: int = PAGE_SIZE):
@@ -31,33 +38,25 @@ async def list_reports_page(reports: ReportRepository, flt: ReportFilter, page: 
     return {'items': items, 'total': total, 'page': page, 'pages': pages, 'page_size': page_size}
 
 
-async def resolve_pattern(patterns: PatternRepository, data: ReportCreate) -> Pattern | None:
-    """Шаблон отчёта: существующий по id, по точному имени, или новый из полей отчёта (без commit)."""
-    if data.pattern_id is not None:
-        pattern = await patterns.get(data.pattern_id)
-        if pattern is None:
-            raise ReportValidationError('pattern_id', 'Шаблон не найден')
-        return pattern
+def build_report_attributes(data: ReportCreate) -> list[ReportAttribute]:
+    """Атрибуты нового отчёта: нормализованные, без повторов.
 
-    if not data.pattern_name:
-        return None
-
-    pattern = await patterns.get_by_name(data.pattern_name)
-    if pattern is None:
-        pattern = await patterns.add(Pattern(
-            name=data.pattern_name,
-            country=data.country or None,
-            attack_type=data.attack_type,
-            description=data.short_description,
-            methods=data.methods,
-            detection_tool=data.detection_tool,
-            protocols_ports=data.protocols_ports[:100],
-            risk_assessment=data.risk_assessment,
-            potential_impact=data.potential_impact,
-            data_or_payload=data.data_or_payload,
-            response_actions=data.response_actions,
-        ), commit=False)
-    return pattern
+    Несколько CVE в одном значении ('CVE-2021-41773, CVE-2021-42013') — отдельные атрибуты.
+    Бросает ReportValidationError с путём к строке, где ошибка."""
+    seen = set()
+    result = []
+    for i, item in enumerate(data.attributes):
+        cves = normalize.cve_ids(item.value) if item.type == 'vulnerability' else []
+        for value in cves if len(cves) > 1 else [item.value]:
+            try:
+                type_, shown, normalized = normalize_attribute(item.type, value)
+            except InvalidAttribute as err:
+                raise ReportValidationError(('attributes', i, 'value'), str(err)) from None
+            if (type_, normalized) not in seen:
+                seen.add((type_, normalized))
+                result.append(ReportAttribute(type=type_, value=shown, value_normalized=normalized,
+                                              comment=item.comment))
+    return result
 
 
 async def resolve_incident(incidents: IncidentRepository, data: ReportCreate) -> Incident | None:
@@ -67,39 +66,89 @@ async def resolve_incident(incidents: IncidentRepository, data: ReportCreate) ->
     incident = await incidents.get(data.incident_id)
     if incident is None:
         raise ReportValidationError('incident_id', 'Инцидент не найден')
-    if incident.organization_id != data.organization_id:
+    # инцидент без организации (её удалили) принимает отчёт любой организации — отчёт из него можно сделать всегда
+    if incident.organization_id is not None and incident.organization_id != data.organization_id:
         raise ReportValidationError('incident_id', 'Инцидент относится к другой организации')
     return incident
 
 
 async def create_report(
     reports: ReportRepository,
-    patterns: PatternRepository,
     organizations: OrganizationRepository,
     incidents: IncidentRepository,
     tags: TagRepository,
     data: ReportCreate,
     user: User,
 ) -> tuple[Report, Incident, bool]:
-    """Создаёт отчёт и привязывает его к инциденту. Возвращает (отчёт, инцидент, создан ли новый инцидент)."""
+    """Создаёт отчёт с атрибутами и привязывает его к инциденту.
+
+    Возвращает (отчёт, инцидент, создан ли новый инцидент)."""
     if not await organizations.exists(data.organization_id):
         raise ReportValidationError('organization_id', 'Организация не найдена')
     incident = await resolve_incident(incidents, data)
+    # атрибуты проверяются до записи в БД: ошибка — у конкретной строки
+    attributes = build_report_attributes(data)
 
-    pattern = await resolve_pattern(patterns, data)
-    fields = data.model_dump(exclude={'pattern_id', 'pattern_name', 'incident_id', 'tags'})
-    report = Report(**fields, user=user, pattern=pattern)
-    for name in ('country', 'attack_type', 'cve', 'host'):
-        # необязательные поля без значения храним как NULL, как раньше
-        if not getattr(report, name):
-            setattr(report, name, None)
+    fields = data.model_dump(exclude={'incident_id', 'tags', 'attributes'})
+    report = Report(**fields, user=user, attributes=attributes)
+    if not report.attack_type:
+        report.attack_type = None  # необязательное поле без значения храним как NULL, как раньше
 
-    # отчёт, инцидент, атрибуты, теги и новый шаблон сохраняются одной транзакцией
+    # отчёт, его атрибуты, инцидент, атрибуты инцидента и теги сохраняются одной транзакцией
     incident, created = await attach_report(incidents, tags, report, data.tags, incident)
     await reports.add(report)
-    # перечитываем вместе с organization: в async её нельзя догрузить лениво
+    # перечитываем вместе с organization и атрибутами: в async их нельзя догрузить лениво
     return (
         await reports.get(report.id, reload=True),
         await incidents.get(incident.id, reload=True),
         created,
     )
+
+
+def _comparable(value):
+    # SQLite отдаёт время без пояса (это UTC) — сравниваем без tzinfo
+    return value.replace(tzinfo=None) if value.tzinfo else value
+
+
+async def previous_by_attack_type(
+    reports: ReportRepository, incidents: IncidentRepository, attack_type: str,
+) -> dict | None:
+    """Данные последнего отчёта или инцидента с этим типом угрозы — для автозаполнения формы отчёта.
+
+    Берётся самое свежее из двух: последний отчёт или последний инцидент, созданный напрямую (без отчётов).
+    Атрибуты — только описывающие атаку (PREFILL_ATTRIBUTE_TYPES: комментарий, CVE, payload, Data, URL, хэши…), а не адреса и страна конкретного источника. Теги — инцидента."""
+    attack_type = normalize.collapse_spaces(attack_type)
+    if not attack_type:
+        return None
+    report = await reports.last_with_attack_type(attack_type)
+    incident = await incidents.last_direct_with_attack_type(attack_type)
+    if incident is not None and (report is None
+                                 or _comparable(incident.created_at) > _comparable(report.created_date)):
+        attributes = await incidents.attributes_of(incident.id)
+        return {
+            'source': 'incident', 'id': incident.id, 'incident_id': incident.id,
+            'detection_date': incident.last_seen, 'attack_type': incident.attack_type,
+            'detection_tool': incident.detection_tool, 'risk_assessment': incident.severity,
+            'attributes': [a for a in attributes if a.type in PREFILL_ATTRIBUTE_TYPES],
+            'tags': [tag.name for tag in incident.tags],
+        }
+    if report is None:
+        return None
+    parent = await incidents.get(report.incident_id) if report.incident_id else None
+    return {
+        'source': 'report', 'id': report.id, 'incident_id': report.incident_id,
+        'detection_date': report.detection_date, 'attack_type': report.attack_type,
+        'detection_tool': report.detection_tool, 'risk_assessment': report.risk_assessment,
+        'attributes': [a for a in report.attributes if a.type in PREFILL_ATTRIBUTE_TYPES],
+        'tags': [tag.name for tag in parent.tags] if parent else [],
+    }
+
+
+async def known_attack_types(reports: ReportRepository, incidents: IncidentRepository) -> list[str]:
+    """Типы угроз из отчётов и инцидентов, недавно использованные первыми (подсказки в форме отчёта)."""
+    last_used: dict[str, object] = {}
+    for name, used in [*await reports.attack_types(), *await incidents.attack_types()]:
+        used = _comparable(used)
+        if name not in last_used or used > last_used[name]:
+            last_used[name] = used
+    return sorted(last_used, key=lambda name: last_used[name], reverse=True)

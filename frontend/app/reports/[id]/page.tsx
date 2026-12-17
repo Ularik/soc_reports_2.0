@@ -25,26 +25,35 @@ export default function ReportDetailPage() {
   if (error) return <div className="alert alert-error">{error}</div>;
   if (!report) return <p className="muted">Загрузка…</p>;
 
+  const values = (type: string) => report.attributes.filter((a) => a.type === type).map((a) => a.value);
+  const countries = values('country');
+  const hosts = values('hostname');
+  const payload = values('payload').join('\n');
+  const data = values('data').join('\n');
+  // атрибуты со своим местом в карточке; остальные (URL, хэши, домены…) — строкой на тип
+  const placed = new Set(['country', 'hostname', 'vulnerability', 'payload', 'data', 'comment']);
+  const other = new Map<string, string[]>();
+  for (const a of report.attributes) {
+    if (!placed.has(a.type)) other.set(a.label, [...(other.get(a.label) ?? []), a.value]);
+  }
+
   const rows: [string, React.ReactNode][] = [
     ['Инцидент', report.incident_id ? <Link href={`/incidents/${report.incident_id}`}>#{report.incident_id}</Link> : null],
     ['Организация', report.organization?.name_ru],
     ['Пользователь', report.user?.display_name],
     ['Тип угрозы', report.attack_type],
-    ['Страна', report.country ? `${countryName(report.country)} (${report.country})` : null],
+    ['Страна', countries.map((c) => `${countryName(c)} (${c})`).join(', ')],
     ['Источник', <span className="mono">{report.source_ip}</span>],
     ['Адрес назначения', <span className="mono">{ipPort(report.destination_ip, report.destination_port)}</span>],
     ['Средство обнаружения', report.detection_tool],
-    ...(report.cve ? [['CVE', report.cve] as [string, React.ReactNode]] : []),
-    ...(report.host ? [['Host', report.host] as [string, React.ReactNode]] : []),
-    ['Краткое описание', report.short_description],
-    ['Методы атаки', report.methods],
-    ['Протоколы и порты', report.protocols_ports],
+    ...(values('vulnerability').length
+      ? [['CVE', values('vulnerability').join(', ')] as [string, React.ReactNode]] : []),
+    ...(hosts.length ? [['Host', hosts.join(', ')] as [string, React.ReactNode]] : []),
     ['Критичность', <span className={RISK_BADGE[report.risk_assessment]}>{report.risk_assessment}</span>],
-    ['Потенциальные последствия', report.potential_impact],
-    [report.host && !report.payload ? 'Payload' : 'Data',
-     report.data_or_payload ? <pre className="pre">{report.data_or_payload}</pre> : null],
-    ...(report.payload ? [['Payload', <pre className="pre">{report.payload}</pre>] as [string, React.ReactNode]] : []),
-    ['Реагирование', report.response_actions],
+    ...(payload ? [['Payload', <pre className="pre">{payload}</pre>] as [string, React.ReactNode]] : []),
+    ...(data ? [['Data', <pre className="pre">{data}</pre>] as [string, React.ReactNode]] : []),
+    ...[...other].map(([label, list]) => [label, <span className="mono">{list.join('\n')}</span>] as [string, React.ReactNode]),
+    ['Комментарий', values('comment').join('\n\n')],
     ['Создан', formatDateTime(report.created_date, meta.time_zone)],
   ];
 

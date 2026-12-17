@@ -11,13 +11,11 @@ MISP_URL = 'https://misp.example.test'
 
 REPORT = {
     'detection_date': '2026/12/11 08:44:25',
-    'country': 'RU',
     'source_ip': '10.0.0.1',
     'destination_ip': '192.168.1.10',
     'destination_port': 443,
     'detection_tool': 'IPS',
-    'cve': 'CVE-2021-41773',
-    'short_description': 'Попытка эксплуатации',
+    'attributes': [{'type': 'country', 'value': 'RU'}, {'type': 'vulnerability', 'value': 'CVE-2021-41773'}],
     'risk_assessment': 'Высокая',
     'attack_type': 'Path traversal',
 }
@@ -76,7 +74,9 @@ def attributes(state):
 
 async def test_send_incident_to_misp(auth_client, org, misp):
     incident = await create_incident(auth_client, organization_id=org.id, tags=['tlp:amber'],
-                                     payload='GET /cgi-bin/.%2e/.%2e/etc/passwd', data_or_payload='sid=2034125')
+                                     attributes=[{'type': 'data', 'value': 'sid=2034125'},
+                                         *REPORT['attributes'],
+                                         {'type': 'payload', 'value': 'GET /cgi-bin/.%2e/.%2e/etc/passwd'}])
     assert misp.calls == []  # при создании ничего не уходит
 
     first = await auth_client.post(f"/api/incidents/{incident['id']}/send/misp")
@@ -88,27 +88,29 @@ async def test_send_incident_to_misp(auth_client, org, misp):
 
     [event] = misp.events.values()
     assert event['info'] == incident['title'] and event['threat_level_id'] == '1'
-    assert event['Tag'] == [{'name': 'tlp:amber'}]
+    # тип атаки — тегом события (атрибутом его нет)
+    assert event['Tag'] == [{'name': 'tlp:amber'}, {'name': 'attack-type:path traversal'}]
+    assert 'Path traversal' not in {a['value'] for a in event['Attribute'].values()}
     attrs = attributes(misp)
-    assert attrs['ip-src']['value'] == '10.0.0.1' and attrs['ip-src']['to_ids'] is True
-    assert attrs['ip-dst']['value'] == '192.168.1.10'
-    assert attrs['port']['value'] == '443'
+    # IP и порт — только колонки инцидента, атрибутами в MISP не уходят (миграция 0014)
+    assert not {'ip-src', 'ip-dst', 'port'} & set(attrs)
     assert attrs['vulnerability']['value'] == 'CVE-2021-41773'
-    # payload — отдельный атрибут; Data в MISP не уходит
+    # payload — отдельный атрибут; Data и комментарий в MISP не уходят (MISP_EXCLUDED_TYPES)
     assert attrs['pattern-in-traffic']['value'] == 'GET /cgi-bin/.%2e/.%2e/etc/passwd'
     assert attrs['pattern-in-traffic']['to_ids'] is False
     assert 'sid=2034125' not in {a['value'] for a in misp.events[incident['uuid']]['Attribute'].values()}
-    # общие настройки по умолчанию: IP и CVE коррелируют, порт — нет
-    assert attrs['ip-src']['disable_correlation'] is False
-    assert attrs['port']['disable_correlation'] is True
+    # общие настройки по умолчанию: CVE и payload коррелируют
+    assert attrs['vulnerability']['disable_correlation'] is False
+    assert attrs['pattern-in-traffic']['disable_correlation'] is False
 
     # uuid атрибутов в MISP — uuid атрибутов инцидента
     detail = (await auth_client.get(f"/api/incidents/{incident['id']}")).json()
-    assert {a['uuid'] for a in detail['attributes']} == set(misp.events[incident['uuid']]['Attribute'])
+    sent = {a['uuid'] for a in detail['attributes'] if a['type'] not in ('data', 'comment')}
+    assert sent == set(misp.events[incident['uuid']]['Attribute'])
 
-    # выключили корреляцию IP источника и добавили URL -> повторная отправка обновляет то же событие
-    ip_src = next(a for a in detail['attributes'] if a['type'] == 'ip-src')
-    await auth_client.patch(f"/api/incidents/{incident['id']}/attributes/{ip_src['id']}",
+    # выключили корреляцию CVE и добавили URL -> повторная отправка обновляет то же событие
+    cve = next(a for a in detail['attributes'] if a['type'] == 'vulnerability')
+    await auth_client.patch(f"/api/incidents/{incident['id']}/attributes/{cve['id']}",
                             json={'disable_correlation': True})
     await auth_client.post(f"/api/incidents/{incident['id']}/attributes",
                            json={'type': 'url', 'value': 'http://evil.example/x', 'comment': 'C2'})
@@ -118,9 +120,9 @@ async def test_send_incident_to_misp(auth_client, org, misp):
     assert ('POST', f"/events/edit/{incident['uuid']}") in misp.calls
     assert len(misp.events) == 1
     attrs = attributes(misp)
-    # 7 полей отчёта (host пустой) + payload + URL: обновлены по uuid, без дублей
-    assert len(misp.events[incident['uuid']]['Attribute']) == 9
-    assert attrs['ip-src']['disable_correlation'] is True
+    # страна, CVE, payload + URL (Data не уходит): обновлены по uuid, без дублей
+    assert len(misp.events[incident['uuid']]['Attribute']) == 4
+    assert attrs['vulnerability']['disable_correlation'] is True
     assert attrs['url']['value'] == 'http://evil.example/x' and attrs['url']['comment'] == 'C2'
 
 
@@ -139,35 +141,35 @@ async def test_misp_errors(auth_client, org, misp, monkeypatch):
 
 
 async def test_incident_attributes(auth_client, org):
-    incident = await create_incident(auth_client, organization_id=org.id, host='10.9.9.9')
+    incident = await create_incident(auth_client, organization_id=org.id, attributes=[
+        *REPORT['attributes'], {'type': 'hostname', 'value': '10.9.9.9'}])
     url = f"/api/incidents/{incident['id']}/attributes"
     detail = (await auth_client.get(f"/api/incidents/{incident['id']}")).json()
     by_type = {a['type']: a for a in detail['attributes']}
-    # атрибуты из отчёта: хост-IP стал IP назначения
-    assert {a['value'] for a in detail['attributes'] if a['type'] == 'ip-dst'} == {'192.168.1.10', '10.9.9.9'}
-    assert 'hostname' not in by_type
+    # атрибуты из отчёта: хост, введённый как IP, остаётся хостом; ключевые поля атрибутами не хранятся
+    assert by_type['hostname']['value'] == '10.9.9.9'
+    assert not {'ip-src', 'ip-dst', 'port'} & set(by_type)
     assert by_type['vulnerability']['value'] == 'CVE-2021-41773'
-    # ключевые поля — атрибуты самого инцидента, остальное — из отчёта
-    assert by_type['ip-src']['report_id'] is None
     assert by_type['vulnerability']['report_id'] == detail['reports'][0]['id']
-    assert by_type['ip-src']['label'] == 'IP источника'
+    assert by_type['vulnerability']['label'] == 'CVE'
 
     # ручное добавление: нормализация по типу, флаги по умолчанию типа
-    added = await auth_client.post(url, json={'type': 'sha256', 'value': 'ABCDEF0123'})
+    added = await auth_client.post(url, json={'type': 'domain', 'value': 'Evil.Example.KG'})
     assert added.status_code == 201, added.text
-    sha = next(a for a in added.json()['attributes'] if a['type'] == 'sha256')
-    assert sha['value'] == 'abcdef0123' and sha['to_ids'] is True and sha['report_id'] is None
+    sha = next(a for a in added.json()['attributes'] if a['type'] == 'domain')
+    assert sha['value'] == 'evil.example.kg' and sha['to_ids'] is False and sha['report_id'] is None
 
     # повтор того же значения (в другом регистре) — 409; неверное значение — 422
-    assert (await auth_client.post(url, json={'type': 'sha256', 'value': 'abcdef0123'})).status_code == 409
-    bad = await auth_client.post(url, json={'type': 'ip-src', 'value': 'not-an-ip'})
+    assert (await auth_client.post(url, json={'type': 'domain', 'value': 'EVIL.example.kg'})).status_code == 409
+    bad = await auth_client.post(url, json={'type': 'vulnerability', 'value': 'not-a-cve'})
     assert bad.status_code == 422 and bad.json()['detail'][0]['loc'] == ['body', 'value']
     assert (await auth_client.post(url, json={'type': 'nope', 'value': 'x'})).status_code == 422
+    assert (await auth_client.post(url, json={'type': 'ip-src', 'value': '10.0.0.1'})).status_code == 422
 
     # изменение и удаление
-    patched = await auth_client.patch(f"{url}/{sha['id']}", json={'comment': 'дроппер', 'to_ids': False})
+    patched = await auth_client.patch(f"{url}/{sha['id']}", json={'comment': 'C2', 'to_ids': True})
     sha = next(a for a in patched.json()['attributes'] if a['id'] == sha['id'])
-    assert sha['comment'] == 'дроппер' and sha['to_ids'] is False
+    assert sha['comment'] == 'C2' and sha['to_ids'] is True
     deleted = await auth_client.delete(f"{url}/{sha['id']}")
     assert all(a['id'] != sha['id'] for a in deleted.json()['attributes'])
     assert (await auth_client.delete(f"{url}/{sha['id']}")).status_code == 404

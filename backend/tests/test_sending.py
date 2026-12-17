@@ -11,15 +11,13 @@ CERT_URL = 'https://cert.example.test'
 
 REPORT = {
     'detection_date': '2026/12/11 08:44:25',
-    'country': 'RU',
     'source_ip': '10.0.0.1',
     'destination_ip': '192.168.1.10',
     'detection_tool': 'IPS',
-    'cve': 'CVE-2021-41773',
-    'short_description': 'Попытка эксплуатации',
+    'attributes': [{'type': 'country', 'value': 'RU'}, {'type': 'vulnerability', 'value': 'CVE-2021-41773'},
+                   {'type': 'comment', 'value': 'Попытка эксплуатации\n\n1) Заблокировать IP'}],
     'risk_assessment': 'Высокая',
     'attack_type': 'Path traversal',
-    'response_actions': '1) Заблокировать IP',
 }
 
 
@@ -82,32 +80,31 @@ async def add_report(client, incident, **fields):
 async def test_direct_incident_has_only_key_fields(auth_client, org, services):
     created = await create_incident(auth_client, organization_id=org.id, tags=['tlp:amber'], severity='Высокая',
                                     attributes=[{'type': 'vulnerability', 'value': 'cve 2021 41773'},
-                                                {'type': 'payload', 'value': 'GET /x', 'comment': 'из лога'},
-                                                {'type': 'ip-src', 'value': '::ffff:10.0.0.1'}])
+                                                {'type': 'payload', 'value': 'GET /x', 'comment': 'из лога'}])
     incident = created['incident']
     assert incident['reports_count'] == 0 and incident['severity'] == 'Высокая'
     assert incident['title'] == 'Path traversal: 10.0.0.1 → 192.168.1.10:443'
     assert [t['name'] for t in incident['tags']] == ['tlp:amber']
     assert created['notices'] == [{'level': 'success', 'text': f"Инцидент #{incident['id']} создан"}]
-    # ключевые поля стали атрибутами, повтор ip-src (в другой записи) не добавлен
+    # ключевые поля — только колонки, атрибуты — введённые
     assert [(a['type'], a['value'], a['report_id']) for a in created['attributes']] == [
-        ('ip-src', '10.0.0.1', None), ('ip-dst', '192.168.1.10', None), ('port', '443', None),
-        ('attack-type', 'Path traversal', None), ('detection-tool', 'IPS', None),
         ('vulnerability', 'CVE-2021-41773', None), ('payload', 'GET /x', None)]
     assert services.calls == []
 
     detail = (await auth_client.get(f"/api/incidents/{incident['id']}")).json()
     assert detail['reports'] == []
 
-    # те же ключевые поля — всё равно новый инцидент (без группировки), и он коррелирует с первым
-    second = await create_incident(auth_client, organization_id=org.id, title='Свой заголовок')
+    # те же ключевые поля — всё равно новый инцидент (без группировки); общая CVE — корреляция с первым
+    second = await create_incident(auth_client, organization_id=org.id, title='Свой заголовок',
+                                   attributes=[{'type': 'vulnerability', 'value': 'CVE-2021-41773'}])
     assert second['incident']['id'] != incident['id'] and second['incident']['title'] == 'Свой заголовок'
     assert [c['incident']['id'] for c in second['correlations']] == [incident['id']]
 
 
 async def test_report_added_to_incident_is_not_sent(auth_client, org, services):
     incident = (await create_incident(auth_client, organization_id=org.id))['incident']
-    body = await add_report(auth_client, incident, payload='GET /cgi-bin/.%2e/etc/passwd')
+    body = await add_report(auth_client, incident, attributes=[
+        *REPORT['attributes'], {'type': 'payload', 'value': 'GET /cgi-bin/.%2e/etc/passwd'}])
     report = body['report']
     assert body['incident']['id'] == incident['id'] and body['incident']['reports_count'] == 1
     assert report['auto_send'] is False and report['database_gov_sent_at'] is None
@@ -130,7 +127,7 @@ async def test_direct_incident_validation(auth_client, org):
     assert missing.status_code == 422
     bad = await auth_client.post('/api/incidents', json={
         **INCIDENT, 'organization_id': org.id,
-        'attributes': [{'type': 'url', 'value': 'http://x'}, {'type': 'ip-dst', 'value': 'nope'}]})
+        'attributes': [{'type': 'url', 'value': 'http://x'}, {'type': 'vulnerability', 'value': 'nope'}]})
     assert bad.status_code == 422
     assert bad.json()['detail'][0]['loc'] == ['body', 'attributes', 1, 'value']
     assert (await auth_client.get('/api/incidents')).json()['total'] == 0  # ничего не сохранено
@@ -186,3 +183,25 @@ async def test_regular_report_still_sent_automatically(auth_client, org, service
     assert sent_paths(services) == ['/api/router/report-create']
     stored = (await auth_client.get(f"/api/reports/{report['id']}")).json()
     assert stored['cert_gov_sent_at'] is not None
+
+
+async def test_report_can_always_be_made_from_incident(auth_client, db, org, services):
+    """Все поля отчёта, кроме ключевых, — необязательные атрибуты: отчёт собирается из любого инцидента."""
+    incident = await create_incident(auth_client, organization_id=org.id, attributes=[
+        {'type': 'comment', 'value': 'Сканирование\n\nРеагирование на инцидент:\n1) Блок'},
+        {'type': 'data', 'value': 'sid=1'}])
+    # только ключевые поля инцидента, без комментария и атрибутов
+    keys = {k: INCIDENT[k] for k in ('detection_date', 'source_ip', 'destination_ip', 'detection_tool')}
+    response = await auth_client.post('/api/reports', json={
+        **keys, 'organization_id': org.id, 'incident_id': incident['incident']['id'], 'auto_send': False})
+    assert response.status_code == 201, response.text
+    assert response.json()['report']['attributes'] == []
+
+    # организацию инцидента удалили — отчёт к нему всё равно можно сделать
+    await auth_client.delete(f'/api/organizations/{org.id}')
+    other = await auth_client.post('/api/organizations', json={'name_en': 'GTS', 'name_ru': 'ГТС'})
+    response = await auth_client.post('/api/reports', json={
+        **keys, 'organization_id': other.json()['id'], 'incident_id': incident['incident']['id'],
+        'auto_send': False, 'attributes': [{'type': 'comment', 'value': 'Сканирование'}]})
+    assert response.status_code == 201, response.text
+    assert [a['label'] for a in response.json()['report']['attributes']] == ['Комментарий']

@@ -1,7 +1,7 @@
-"""Нормализация ключевых полей отчёта.
+"""Нормализация ключевых полей и атрибутов отчёта и инцидента.
 
-Одни и те же функции приводят к единому виду значения при сохранении отчёта (схема ReportCreate)
-и значения атрибутов инцидента для корреляции — иначе 'cve-2021-1' и 'CVE-2021-1' не совпадут.
+Одни и те же функции приводят к единому виду значения отчёта и инцидента при сохранении
+и для корреляции — иначе 'cve-2021-1' и 'CVE-2021-1' не совпадут.
 """
 import hashlib
 import ipaddress
@@ -25,13 +25,6 @@ def cve_ids(value: str | None) -> list[str]:
     """Все идентификаторы CVE из строки в виде CVE-ГГГГ-NNNN, без повторов, в порядке появления."""
     found = (f'CVE-{year}-{num}' for year, num in CVE_RE.findall(value or ''))
     return list(dict.fromkeys(found))
-
-
-def cve(value: str | None) -> str:
-    """'cve 2021 41773; CVE_2021_42013' -> 'CVE-2021-41773, CVE-2021-42013'.
-    Если CVE не распознаны — исходный текст без лишних пробелов."""
-    ids = cve_ids(value)
-    return ', '.join(ids) if ids else collapse_spaces(value)
 
 
 def host(value: str | None) -> str:

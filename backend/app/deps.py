@@ -9,7 +9,6 @@ from app.repositories import (
     AttributeTypeRepository,
     IncidentRepository,
     OrganizationRepository,
-    PatternRepository,
     ReportRepository,
     TagRepository,
     UserRepository,
@@ -30,10 +29,6 @@ async def get_organization_repository(db: DbSession) -> OrganizationRepository:
     return OrganizationRepository(db)
 
 
-async def get_pattern_repository(db: DbSession) -> PatternRepository:
-    return PatternRepository(db)
-
-
 async def get_report_repository(db: DbSession) -> ReportRepository:
     return ReportRepository(db)
 
@@ -52,7 +47,6 @@ async def get_attribute_type_repository(db: DbSession) -> AttributeTypeRepositor
 
 UserRepo = Annotated[UserRepository, Depends(get_user_repository)]
 OrganizationRepo = Annotated[OrganizationRepository, Depends(get_organization_repository)]
-PatternRepo = Annotated[PatternRepository, Depends(get_pattern_repository)]
 ReportRepo = Annotated[ReportRepository, Depends(get_report_repository)]
 IncidentRepo = Annotated[IncidentRepository, Depends(get_incident_repository)]
 TagRepo = Annotated[TagRepository, Depends(get_tag_repository)]

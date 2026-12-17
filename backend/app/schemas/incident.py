@@ -69,7 +69,8 @@ class IncidentReport(ORMModel):
     destination_port: int | None
     detection_tool: str
     risk_assessment: str
-    short_description: str
+    # комментарии отчёта одним текстом (Report.comment)
+    comment: str
     auto_send: bool
     database_gov_sent_at: UtcDateTime | None
     cert_gov_sent_at: UtcDateTime | None

@@ -33,28 +33,34 @@ export interface Organization {
   name_ru: string;
 }
 
-export interface Pattern {
+/** Последний отчёт или инцидент с тем же типом угрозы: им заполняется форма отчёта (GET /reports/prefill). */
+export interface ReportPrefill {
+  source: 'report' | 'incident';
   id: number;
-  name: string;
-  country: string | null;
-  attack_type: string | null;
-  description: string | null;
-  methods: string | null;
-  detection_tool: string | null;
-  protocols_ports: string | null;
+  incident_id: number | null;
+  detection_date: string;
+  attack_type: string;
+  detection_tool: string;
   risk_assessment: RiskLevel;
-  potential_impact: string | null;
-  data_or_payload: string | null;
-  response_actions: string | null;
+  /** только описывающие атаку (комментарий, Data, CVE, payload, URL, хэши…), без IP, страны и хоста */
+  attributes: { type: string; value: string; comment: string }[];
+  tags: string[];
+}
+
+/** Атрибут отчёта: страна, CVE, хост, payload, URL, хэш… (ключевые поля — колонки отчёта) */
+export interface ReportAttribute {
+  id: number;
+  type: string;
+  label: string;
+  value: string;
+  comment: string;
 }
 
 export interface Report {
   id: number;
   detection_date: string;
   created_date: string;
-  country: string | null;
   organization: Organization | null;
-  pattern_id: number | null;
   user: { id: number; username: string; display_name: string } | null;
   attack_type: string | null;
   source_ip: string;
@@ -62,17 +68,8 @@ export interface Report {
   destination_port: number | null;
   incident_id: number | null;
   detection_tool: string;
-  cve: string | null;
-  host: string | null;
-  short_description: string;
-  methods: string;
-  protocols_ports: string;
-  potential_impact: string;
+  attributes: ReportAttribute[];
   risk_assessment: RiskLevel;
-  data_or_payload: string;
-  /** отдельный payload (форма инцидента); у обычных отчётов payload лежит в data_or_payload */
-  payload: string;
-  response_actions: string;
   /** false — отчёт инцидента, созданного напрямую: во внешние сервисы отправляется только кнопкой */
   auto_send: boolean;
   /** время последней успешной отправки (null — не отправлялся) */
@@ -138,7 +135,7 @@ export interface IncidentPage {
   page_size: number;
 }
 
-/** Совпавшее значение: тип атрибута у этого инцидента и у другого (ip-src может совпасть с ip-dst) */
+/** Совпавшее значение: тип атрибута у этого инцидента и у другого (хост может совпасть с доменом — группа host) */
 export interface CorrelationMatch {
   type: string;
   label: string;
@@ -169,7 +166,8 @@ export interface IncidentReport {
   destination_port: number | null;
   detection_tool: string;
   risk_assessment: RiskLevel;
-  short_description: string;
+  /** комментарии отчёта одним текстом */
+  comment: string;
   /** false — отчёт инцидента, созданного напрямую: во внешние сервисы отправляется только кнопкой */
   auto_send: boolean;
   /** время последней успешной отправки (null — не отправлялся) */
