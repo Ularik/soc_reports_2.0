@@ -212,9 +212,12 @@ async def attach_report(
     report: Report,
     tag_names: list[str],
     incident: Incident | None = None,
+    replace_tags: bool = False,
 ) -> tuple[Incident, bool]:
     """Привязывает отчёт к инциденту (явно указанному, найденному или новому) без commit.
 
+    Теги добавляются к тегам инцидента; replace_tags — заменяют их (отчёт к инциденту из его карточки:
+    форма показывает все теги инцидента, и удалённый в ней тег должен уйти).
     Возвращает (инцидент, создан ли новый)."""
     if incident is None:
         incident = await find_incident_for(incidents, report)
@@ -223,7 +226,10 @@ async def attach_report(
         incident = await incidents.add(new_incident(report), commit=False)
 
     add_report_to(incident, report)
-    add_tags(incident, await tags.get_or_create(tag_names))
+    if replace_tags:
+        incident.tags = await tags.get_or_create(tag_names)
+    else:
+        add_tags(incident, await tags.get_or_create(tag_names))
     await incidents.session.flush()  # нужен incident.id
     report.incident_id = incident.id
     incidents.session.add(report)

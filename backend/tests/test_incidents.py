@@ -140,6 +140,30 @@ async def test_explicit_incident(auth_client, org, other_org):
         assert response.json()['detail'][0]['loc'] == ['body', 'incident_id']
 
 
+async def test_explicit_incident_tags(auth_client, org):
+    first = await post_report(auth_client, organization_id=org.id, tags=['tlp:green', 'scan'])
+    incident_id = first['incident']['id']
+
+    async def tag_names():
+        detail = (await auth_client.get(f'/api/incidents/{incident_id}')).json()
+        return [t['name'] for t in detail['tags']]
+
+    # по умолчанию теги отчёта добавляются к тегам инцидента, пустой список их не стирает
+    await post_report(auth_client, organization_id=org.id, incident_id=incident_id, tags=[])
+    await post_report(auth_client, organization_id=org.id, incident_id=incident_id, tags=['mitre:t1110'])
+    assert await tag_names() == ['mitre:t1110', 'scan', 'tlp:green']
+
+    # отчёт из карточки инцидента: форма шлёт полный список и replace_tags — он заменяет теги инцидента
+    await post_report(auth_client, organization_id=org.id, incident_id=incident_id, replace_tags=True,
+                      tags=['tlp:green', 'abuseipdb:ssh'])
+    assert await tag_names() == ['abuseipdb:ssh', 'tlp:green']
+
+    # без явного инцидента replace_tags ничего не заменяет — теги только добавляются
+    added = await post_report(auth_client, organization_id=org.id, replace_tags=True, tags=['scan'])
+    assert added['incident']['id'] == incident_id
+    assert await tag_names() == ['abuseipdb:ssh', 'scan', 'tlp:green']
+
+
 async def test_correlation_across_organizations(auth_client, org, other_org):
     first = await post_report(auth_client, organization_id=org.id)
     # другая организация, тот же source_ip и одна общая CVE (в другом написании)

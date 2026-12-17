@@ -102,7 +102,8 @@ export default function ReportForm({ incident }: { incident?: IncidentDetail }) 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<AttributeRow[]>(() => (incident ? incidentRows(incident) : initialRows()));
   const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
+  // отчёт к инциденту: теги инцидента (при сохранении список заменяет их — удалённый здесь тег уйдёт)
+  const [tags, setTags] = useState<string[]>(() => (incident ? incident.tags.map((t) => t.name) : []));
   const [saving, setSaving] = useState(false);
   const [sameIpRefresh, setSameIpRefresh] = useState(0);
   const [lastResult, setLastResult] = useState<ReportCreated | null>(null);
@@ -166,7 +167,7 @@ export default function ReportForm({ incident }: { incident?: IncidentDetail }) 
       attributes: attributesPayload(filled),
       destination_port: form.destination_port.trim() || null,
       tags,
-      ...(incident ? { incident_id: incident.id, auto_send: false } : {}),
+      ...(incident ? { incident_id: incident.id, auto_send: false, replace_tags: true } : {}),
     };
     try {
       if (incident) {

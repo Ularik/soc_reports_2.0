@@ -97,13 +97,15 @@ async def create_report(
     # атрибуты проверяются до записи в БД: ошибка — у конкретной строки
     attributes = build_report_attributes(data)
 
-    fields = data.model_dump(exclude={'incident_id', 'tags', 'attributes'})
+    fields = data.model_dump(exclude={'incident_id', 'tags', 'replace_tags', 'attributes'})
     report = Report(**fields, user=user, attributes=attributes)
     if not report.attack_type:
         report.attack_type = None  # необязательное поле без значения храним как NULL, как раньше
 
     # отчёт, его атрибуты, инцидент, атрибуты инцидента и теги сохраняются одной транзакцией
-    incident, created = await attach_report(incidents, tags, report, data.tags, incident)
+    # replace_tags — только для явно указанного инцидента: tags — полный список его тегов (форма из карточки)
+    replace_tags = incident is not None and data.replace_tags
+    incident, created = await attach_report(incidents, tags, report, data.tags, incident, replace_tags)
     await reports.add(report)
     # перечитываем вместе с organization и атрибутами: в async их нельзя догрузить лениво
     return (
