@@ -231,7 +231,7 @@ export default function IncidentDetailPage() {
             </dl>
           </div>
 
-          <IncidentAttributesCard incidentId={incident.id} attributes={incident.attributes}
+          <IncidentAttributesCard incidentId={incident.id} sourceIp={incident.source_ip} attributes={incident.attributes}
                                   types={attributeTypes} onChange={attributesChanged} />
 
           <section className="card">

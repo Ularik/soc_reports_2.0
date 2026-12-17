@@ -233,7 +233,7 @@ export default function IncidentForm() {
             onUseCountry={(code) => setRows((list) => withAttributeValue(list, 'country', code))}
             onAddAttributes={(attributes) => {
               setRows((list) => withAbuseAttributes(list, attributes));
-              notify({ level: 'success', text: 'Результаты проверки AbuseIPDB добавлены атрибутами' });
+              notify({ level: 'success', text: 'Результат проверки AbuseIPDB добавлен в атрибуты' });
             }}
             onClose={() => setAbuseCheck(null)}
           />

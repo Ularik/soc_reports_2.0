@@ -283,6 +283,14 @@ export interface AbuseIpCheck {
   is_whitelisted: boolean;
   max_age_days: number;
   url: string;
+  /** результат отдельными атрибутами: оценка, жалобы, страна, провайдер и его домен, тип, хосты, ссылка */
+  attributes: AbuseIpAttribute[];
+}
+
+export interface AbuseIpAttribute {
+  type: string;
+  value: string;
+  comment: string;
 }
 
 export interface ChartData {

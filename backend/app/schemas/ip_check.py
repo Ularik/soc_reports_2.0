@@ -3,6 +3,12 @@ from datetime import datetime
 from pydantic import BaseModel
 
 
+class AbuseIpAttribute(BaseModel):
+    type: str
+    value: str
+    comment: str
+
+
 class AbuseIpCheck(BaseModel):
     """Ответ AbuseIPDB /check по одному IP."""
     ip: str
@@ -23,3 +29,5 @@ class AbuseIpCheck(BaseModel):
     max_age_days: int
     # страница IP на abuseipdb.com
     url: str
+    # результат отдельными атрибутами (services/abuseipdb.attributes) — форма добавляет их автоматически
+    attributes: list[AbuseIpAttribute]

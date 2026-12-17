@@ -5,10 +5,12 @@
 """
 import ipaddress
 import logging
+from datetime import datetime
 
 import httpx
 
 from app.config import settings
+from app.timeutils import localtime
 
 logger = logging.getLogger('reports')
 
@@ -22,6 +24,12 @@ class AbuseIpDbError(Exception):
 
 class NotPublicIp(ValueError):
     """IP не публичный — проверять в AbuseIPDB нечего."""
+
+
+# Комментарий атрибутов из проверки начинается с этой метки: по ней повторная проверка заменяет прежние атрибуты
+COMMENT_PREFIX = 'AbuseIPDB'
+# типы атрибутов, которые даёт проверка (страна и хосты — общие типы, заменяются только с меткой в комментарии)
+ATTRIBUTE_TYPES = ('abuse-score', 'abuse-reports', 'country', 'isp', 'isp-domain', 'usage-type', 'hostname', 'link')
 
 
 def is_configured() -> bool:
@@ -48,8 +56,36 @@ def _error_text(err: Exception) -> str:
     return f'HTTP {response.status_code}: {detail}'
 
 
+def _local(value: str | None) -> str:
+    try:
+        return localtime(datetime.fromisoformat(value)).strftime('%Y/%m/%d %H:%M') if value else ''
+    except ValueError:
+        return value or ''
+
+
+def attributes(result: dict) -> list[dict]:
+    """Результат проверки отдельными атрибутами (тип, значение, комментарий); пустые поля пропускаются.
+    Tor и белый список — в комментарии оценки, последняя жалоба — в комментарии жалоб."""
+    source = f"{COMMENT_PREFIX}, {result['ip']}"
+    flags = ', '.join(name for name, on in (('Tor', result['is_tor']), ('в белом списке', result['is_whitelisted']))
+                      if on)
+    last = _local(result['last_reported_at'])
+    items = [
+        ('abuse-score', str(result['abuse_confidence_score']), f'{source}: {flags}' if flags else source),
+        ('abuse-reports', f"{result['total_reports']} жалоб от {result['num_distinct_users']} источников "
+                          f"за {result['max_age_days']} дн.", f'{source}, последняя: {last}' if last else source),
+        ('country', result['country_code'], source),
+        ('isp', result['isp'], source),
+        ('isp-domain', result['domain'], source),
+        ('usage-type', result['usage_type'], source),
+        *(('hostname', host, source) for host in result['hostnames']),
+        ('link', result['url'], source),
+    ]
+    return [{'type': t, 'value': v, 'comment': c} for t, v, c in items if v and str(v).strip()]
+
+
 def _result(ip: str, data: dict) -> dict:
-    return {
+    result = {
         'ip': ip,
         'abuse_confidence_score': int(data.get('abuseConfidenceScore') or 0),
         'total_reports': int(data.get('totalReports') or 0),
@@ -66,6 +102,8 @@ def _result(ip: str, data: dict) -> dict:
         'max_age_days': settings.abuseipdb_max_age_days,
         'url': CHECK_PAGE_URL + ip,
     }
+    result['attributes'] = attributes(result)
+    return result
 
 
 async def check_ip(ip: str) -> dict:

@@ -183,6 +183,7 @@ python -m app.migrate --drop-django-tables
 | `GET/PUT /api/attribute-types` | типы атрибутов; «коррелировать по умолчанию» для новых атрибутов (изменение — только staff) |
 | `GET /api/reports/same-ip-today?ip=` | отчёты за сегодня с тем же source IP |
 | `GET /api/ip-check/abuseipdb?ip=` | репутация IP в AbuseIPDB (кнопка «Проверить» у source IP); частные IP — 400, без `ABUSEIPDB_API_KEY` — 503 |
+| `POST /api/incidents/{id}/abuseipdb` | проверить IP источника инцидента в AbuseIPDB и сохранить результат атрибутами |
 | `GET /api/analytics/attack-types`, `/risk-assessments`, `/countries`, `/ip-counts` | графики (`start`, `end`, `department`) |
 | `GET /api/analytics/stat-report[/xlsx]` | статистика по сотрудникам / Excel-форма |
 | `GET /api/monthly`, `POST /api/monthly/priorities`, `GET /api/monthly/export` | ежемесячный отчёт |
