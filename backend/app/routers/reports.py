@@ -10,6 +10,7 @@ from app.deps import (
     IncidentRepo,
     OrganizationRepo,
     ReportRepo,
+    StaffUser,
     TagRepo,
 )
 from app.models import Report
@@ -24,7 +25,7 @@ from app.schemas import (
     ReportSendResult,
     SameIpToday,
 )
-from app.services.incidents import find_correlations
+from app.services.incidents import delete_report, find_correlations
 from app.services.pdf import report_pdf_filename
 from app.services.reports import (
     ReportValidationError,
@@ -148,6 +149,14 @@ async def _get_report(reports: ReportRepository, report_id: int) -> Report:
 @router.get('/{report_id}', response_model=ReportOut)
 async def detail(report_id: int, reports: ReportRepo, _: CurrentUser):
     return await _get_report(reports, report_id)
+
+
+@router.delete('/{report_id}', status_code=status.HTTP_204_NO_CONTENT)
+async def remove(report_id: int, reports: ReportRepo, incidents: IncidentRepo, _: StaffUser):
+    """Удалить отчёт (только staff). Инцидент остаётся, его счётчик и период пересчитываются;
+    отправленное во внешние сервисы там не удаляется."""
+    report = await _get_report(reports, report_id)
+    await delete_report(incidents, report)
 
 
 @router.get('/{report_id}/pdf', response_class=Response,

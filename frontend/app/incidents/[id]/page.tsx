@@ -22,7 +22,8 @@ import TagInput from '@/components/TagInput';
 export default function IncidentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { meta, notify } = useApp();
+  const { meta, user, notify } = useApp();
+  const canDelete = Boolean(user?.is_staff || user?.is_superuser);
   const [incident, setIncident] = useState<IncidentDetail | null>(null);
   const [error, setError] = useState('');
   const [title, setTitle] = useState('');
@@ -32,6 +33,9 @@ export default function IncidentDetailPage() {
   const [attributeTypes, setAttributeTypes] = useState<AttributeType[]>([]);
   const [savingFields, setSavingFields] = useState(false);
   const [sendingMisp, setSendingMisp] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteReports, setDeleteReports] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     apiGet<IncidentDetail>(`/incidents/${id}`)
@@ -125,6 +129,18 @@ export default function IncidentDetailPage() {
     }
   }
 
+  async function removeIncident() {
+    setDeleting(true);
+    try {
+      await apiSend('DELETE', `/incidents/${id}${deleteReports ? '?with_reports=true' : ''}`);
+      notify({ level: 'success', text: `Инцидент #${id} удалён` });
+      router.push('/incidents');
+    } catch (err) {
+      notify({ level: 'error', text: err instanceof ApiError ? err.message : 'Не удалось удалить инцидент' });
+      setDeleting(false);
+    }
+  }
+
   const tagsChanged = tags.join('\n') !== incident.tags.map((t) => t.name).join('\n');
   const tz = meta.time_zone;
 
@@ -181,8 +197,40 @@ export default function IncidentDetailPage() {
           <span className={incident.misp_sent_at ? 'badge badge-ok align-center' : 'badge badge-muted align-center'}>
             {incident.misp_sent_at ? `MISP: ${formatDateTime(incident.misp_sent_at, tz)}` : 'В MISP не отправлен'}
           </span>
+          {canDelete && (
+            <button className="btn btn-danger" disabled={deleting || confirmDelete}
+                    onClick={() => { setDeleteReports(false); setConfirmDelete(true); }}>
+              Удалить
+            </button>
+          )}
         </div>
       </div>
+
+      {confirmDelete && (
+        <div className="alert alert-error">
+          <p style={{ marginTop: 0 }}>
+            <strong>Удалить инцидент #{incident.id}?</strong> Атрибуты и теги инцидента будут удалены
+            {incident.misp_sent_at ? '; событие в MISP останется' : ''}.
+          </p>
+          {incident.reports.length > 0 && (
+            <label className="checkbox">
+              <input type="checkbox" checked={deleteReports} disabled={deleting}
+                     onChange={(e) => setDeleteReports(e.target.checked)} />
+              <span>
+                Удалить также отчёты ({incident.reports.length}); иначе они останутся без инцидента
+              </span>
+            </label>
+          )}
+          <div className="actions" style={{ marginTop: '0.75rem' }}>
+            <button className="btn btn-danger" disabled={deleting} onClick={removeIncident}>
+              {deleting ? 'Удаление…' : 'Удалить'}
+            </button>
+            <button className="btn btn-outline" disabled={deleting} onClick={() => setConfirmDelete(false)}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="layout-with-aside">
         <div>

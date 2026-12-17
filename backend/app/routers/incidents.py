@@ -255,6 +255,15 @@ async def update_incident(incident_id: int, body: IncidentUpdate, incidents: Inc
     return await incidents.get(incident.id, reload=True)
 
 
+@router.delete('/incidents/{incident_id}', status_code=status.HTTP_204_NO_CONTENT)
+async def delete_incident(incident_id: int, incidents: IncidentRepo, _: StaffUser, with_reports: bool = False):
+    """Удалить инцидент с атрибутами (только staff). Его отчёты удаляются (with_reports=true)
+    или остаются без инцидента. Событие в MISP не удаляется."""
+    incident = await _get_incident(incidents, incident_id)
+    await incidents.remove(incident, with_reports=with_reports)
+    await incidents.commit()
+
+
 @router.put('/incidents/{incident_id}/tags', response_model=IncidentOut)
 async def set_incident_tags(
     incident_id: int, body: IncidentTagsIn, incidents: IncidentRepo, tags: TagRepo, _: CurrentUser,
