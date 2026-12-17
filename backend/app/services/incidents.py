@@ -52,14 +52,22 @@ class IncidentValidationError(ValueError):
         self.message = message
 
 
+def key_attributes(item) -> list[tuple[str, str]]:
+    """Атрибуты из ключевых полей инцидента или отчёта: IP источника и назначения (по ним корреляция).
+    Порт, тип атаки и средство обнаружения — только колонки (миграция 0014)."""
+    return [('ip-src', item.source_ip), ('ip-dst', item.destination_ip)]
+
+
 def report_attributes(report: Report) -> list[tuple[str, str, str]]:
-    """[(тип, значение, комментарий)] атрибутов инцидента, которые даёт отчёт — его атрибуты.
-    Ключевые поля (IP, порт, тип атаки, средство) — только колонки, атрибутами не дублируются (миграция 0014)."""
-    return [(a.type, a.value, a.comment) for a in report.attributes if a.value and a.value.strip()]
+    """[(тип, значение, комментарий)] атрибутов инцидента, которые даёт отчёт: IP и его атрибуты."""
+    values = [(type_, value, '') for type_, value in key_attributes(report)]
+    values += [(a.type, a.value, a.comment) for a in report.attributes]
+    return [(type_, value, comment) for type_, value, comment in values if value and str(value).strip()]
 
 
 def normalize_attribute(type_: str, value: str) -> tuple[str, str, str]:
-    """(тип, значение для показа, нормализованное). Бросает InvalidAttribute."""
+    """(тип, значение для показа, нормализованное). Хост, оказавшийся IP-адресом, становится IP назначения
+    (MISP не примет IP как hostname/domain, а так он коррелирует с другими IP). Бросает InvalidAttribute."""
     spec = ATTRIBUTE_TYPES.get(type_)
     if spec is None:
         raise InvalidAttribute(f'Неизвестный тип атрибута: {type_}')
@@ -67,6 +75,12 @@ def normalize_attribute(type_: str, value: str) -> tuple[str, str, str]:
         shown, normalized = normalize.attribute_value(spec.kind, value)
     except ValueError as err:
         raise InvalidAttribute(str(err)) from None
+    if spec.kind == 'host':
+        try:
+            normalize.ip(shown)
+            type_ = 'ip-dst'
+        except ValueError:
+            pass
     return type_, shown, normalized
 
 
@@ -227,6 +241,9 @@ async def create_incident(
         except InvalidAttribute as err:
             raise IncidentValidationError(('body', 'attributes', i, 'value'), str(err)) from None
 
+    attributes = [build_attribute(0, type_, value, defaults) for type_, value in key_attributes(data) if value] \
+        + attributes
+
     incident = Incident(
         organization_id=data.organization_id,
         title=data.title or incident_title(data),
@@ -299,18 +316,14 @@ async def set_correlation_fields(
     await incidents.commit()
 
 
-IP_ROLE_LABELS = {'source': 'IP источника', 'destination': 'IP назначения'}
-
-
 async def similar_by_ip(
     incidents: IncidentRepository, ip: str, exclude_id: int | None = None, limit: int = 20,
 ) -> list[dict]:
     """Инциденты (любых организаций), где IP встречается как источник или назначение; свежие первыми."""
     roles: dict[int, list[str]] = {}
-    for incident_id, role in await incidents.with_ip(ip, exclude_id):
-        label = IP_ROLE_LABELS[role]
-        if label not in roles.setdefault(incident_id, []):
-            roles[incident_id].append(label)
+    for incident_id, type_ in await incidents.with_ip(ip, exclude_id):
+        if _label(type_) not in roles.setdefault(incident_id, []):
+            roles[incident_id].append(_label(type_))
     found = await incidents.get_many(roles)
     ordered = sorted(found.values(), key=lambda i: (_comparable(i.last_seen), i.id), reverse=True)[:limit]
     return [{'incident': incident, 'roles': roles[incident.id]} for incident in ordered]

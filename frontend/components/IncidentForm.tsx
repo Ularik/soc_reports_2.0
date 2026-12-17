@@ -15,6 +15,7 @@ import AttributeRows, {
   filledAttributeRows,
   newAttributeRow,
   withAttributeErrors,
+  withAbuseAttributes,
   withAttributeValue,
   withAttributes,
 } from './AttributeRows';
@@ -230,6 +231,10 @@ export default function IncidentForm() {
             currentCountry={attributeValue(rows, 'country')}
             // страна из AbuseIPDB — атрибутом «Страна» (в инциденте нет отдельного поля страны)
             onUseCountry={(code) => setRows((list) => withAttributeValue(list, 'country', code))}
+            onAddAttributes={(attributes) => {
+              setRows((list) => withAbuseAttributes(list, attributes));
+              notify({ level: 'success', text: 'Результаты проверки AbuseIPDB добавлены атрибутами' });
+            }}
             onClose={() => setAbuseCheck(null)}
           />
         )}

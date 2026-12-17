@@ -2,7 +2,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import aliased
 
 from app.constants import INCIDENT_CLOSED_STATUSES
@@ -147,18 +147,13 @@ class IncidentRepository(SQLAlchemyRepository[Incident]):
         )
 
     async def with_ip(self, ip: str, exclude_id: int | None = None) -> list[tuple[int, str]]:
-        """[(id инцидента, 'source' | 'destination')] — инциденты, где этот IP — источник или назначение."""
-        query = select(Incident.id, Incident.source_ip, Incident.destination_ip).where(
-            or_(Incident.source_ip == ip, Incident.destination_ip == ip))
+        """[(id инцидента, тип атрибута)] — инциденты, где этот IP встречается как источник или назначение
+        (в любом их отчёте)."""
+        query = select(IncidentAttribute.incident_id, IncidentAttribute.type).where(
+            IncidentAttribute.correlation_group == 'ip', IncidentAttribute.value_normalized == ip)
         if exclude_id is not None:
-            query = query.where(Incident.id != exclude_id)
-        result = []
-        for incident_id, source, destination in await self.session.execute(query):
-            if str(source) == ip:
-                result.append((incident_id, 'source'))
-            if str(destination) == ip:
-                result.append((incident_id, 'destination'))
-        return result
+            query = query.where(IncidentAttribute.incident_id != exclude_id)
+        return [tuple(row) for row in await self.session.execute(query)]
 
     async def correlated(self, incident_id: int, limit: int = 1000) -> list[tuple[int, str, str, str]]:
         """[(id другого инцидента, тип моего атрибута, тип совпавшего, значение)].

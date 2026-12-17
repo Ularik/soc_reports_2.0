@@ -80,23 +80,24 @@ async def add_report(client, incident, **fields):
 async def test_direct_incident_has_only_key_fields(auth_client, org, services):
     created = await create_incident(auth_client, organization_id=org.id, tags=['tlp:amber'], severity='Высокая',
                                     attributes=[{'type': 'vulnerability', 'value': 'cve 2021 41773'},
-                                                {'type': 'payload', 'value': 'GET /x', 'comment': 'из лога'}])
+                                                {'type': 'payload', 'value': 'GET /x', 'comment': 'из лога'},
+                                                {'type': 'ip-src', 'value': '::ffff:10.0.0.1'}])
     incident = created['incident']
     assert incident['reports_count'] == 0 and incident['severity'] == 'Высокая'
     assert incident['title'] == 'Path traversal: 10.0.0.1 → 192.168.1.10:443'
     assert [t['name'] for t in incident['tags']] == ['tlp:amber']
     assert created['notices'] == [{'level': 'success', 'text': f"Инцидент #{incident['id']} создан"}]
-    # ключевые поля — только колонки, атрибуты — введённые
+    # IP стали атрибутами (порт, тип атаки и средство — только колонки), повтор ip-src не добавлен
     assert [(a['type'], a['value'], a['report_id']) for a in created['attributes']] == [
+        ('ip-src', '10.0.0.1', None), ('ip-dst', '192.168.1.10', None),
         ('vulnerability', 'CVE-2021-41773', None), ('payload', 'GET /x', None)]
     assert services.calls == []
 
     detail = (await auth_client.get(f"/api/incidents/{incident['id']}")).json()
     assert detail['reports'] == []
 
-    # те же ключевые поля — всё равно новый инцидент (без группировки); общая CVE — корреляция с первым
-    second = await create_incident(auth_client, organization_id=org.id, title='Свой заголовок',
-                                   attributes=[{'type': 'vulnerability', 'value': 'CVE-2021-41773'}])
+    # те же ключевые поля — всё равно новый инцидент (без группировки), и он коррелирует с первым по IP
+    second = await create_incident(auth_client, organization_id=org.id, title='Свой заголовок')
     assert second['incident']['id'] != incident['id'] and second['incident']['title'] == 'Свой заголовок'
     assert [c['incident']['id'] for c in second['correlations']] == [incident['id']]
 

@@ -43,8 +43,9 @@ class AttributeType(NamedTuple):
 # Порядок — порядок показа. Типы задаются здесь: для каждого нужен код проверки значения (kind).
 # В таблице attribute_types хранится только изменённое в справочниках «коррелировать по умолчанию».
 ATTRIBUTE_TYPES = {
-    # 'ip-src': AttributeType('IP источника', 'ip-src', 'Network activity', 'ip', 'ip', True, True),
-    # 'ip-dst': AttributeType('IP назначения', 'ip-dst', 'Network activity', 'ip', 'ip', True, False),
+    # IP источника/назначения создаются и из ключевых колонок (services/incidents.key_attributes): по ним корреляция
+    'ip-src': AttributeType('IP источника', 'ip-src', 'Network activity', 'ip', 'ip', True, True),
+    'ip-dst': AttributeType('IP назначения', 'ip-dst', 'Network activity', 'ip', 'ip', True, False),
     # 'port': AttributeType('Порт назначения', 'port', 'Network activity', 'port', None, False, False),
     'vulnerability': AttributeType('CVE', 'vulnerability', 'External analysis', 'cve', None, True, False),
     'hostname': AttributeType('Хост', 'hostname', 'Network activity', 'host', 'host', False, False),
@@ -63,6 +64,15 @@ ATTRIBUTE_TYPES = {
     # описание атаки и реагирование (миграция 0013, раньше поля отчёта short_description и response_actions)
     'comment': AttributeType('Комментарий', 'comment', 'Other', 'raw', None, False, False),
     'text': AttributeType('Текст', 'text', 'Other', 'text', None, False, False),
+    # результаты проверки source IP в AbuseIPDB (кнопка «Добавить атрибутами» в панели AbuseIPDB);
+    # страна и хосты (rDNS) из проверки — атрибутами «Страна» и «Хост»
+    'abuse-score': AttributeType('AbuseIPDB: уверенность, %', 'text', 'External analysis', 'score', None, False, False),
+    'abuse-reports': AttributeType('AbuseIPDB: жалобы', 'text', 'External analysis', 'text', None, False, False),
+    'isp': AttributeType('Провайдер (ISP)', 'text', 'External analysis', 'text', 'isp', False, False),
+    # домен провайдера, не самого источника: свой тип, чтобы не коррелировал с «Доменом» и «Хостом»
+    'isp-domain': AttributeType('Домен провайдера', 'domain', 'External analysis', 'host', None, False, False),
+    'usage-type': AttributeType('Тип использования IP', 'text', 'External analysis', 'text', None, False, False),
+    'link': AttributeType('Ссылка', 'link', 'External analysis', 'raw', None, False, False),
 }
 # внутренние атрибуты отчёта, в MISP не отправляются (как раньше поля отчёта Data, описание и реагирование)
 MISP_EXCLUDED_TYPES = ('data', 'comment')

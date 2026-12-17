@@ -17,6 +17,35 @@ type State =
   | { kind: 'error'; message: string }
   | { kind: 'done'; result: AbuseIpCheck };
 
+/** Атрибут из результата проверки (тип, значение, комментарий) — как в withAttributes. */
+export type AbuseAttribute = { type: string; value: string; comment: string };
+
+/**
+ * Результат проверки отдельными атрибутами: оценка, жалобы, страна, провайдер, тип использования, хосты, ссылка.
+ * Пустые поля пропускаются; Tor и белый список — в комментарии оценки.
+ */
+export function abuseAttributes(result: AbuseIpCheck, timeZone: string): AbuseAttribute[] {
+  const source = `AbuseIPDB, ${result.ip}`;
+  const flags = [result.is_tor && 'Tor', result.is_whitelisted && 'в белом списке'].filter(Boolean).join(', ');
+  const attributes: AbuseAttribute[] = [
+    { type: 'abuse-score', value: String(result.abuse_confidence_score), comment: flags ? `${source}: ${flags}` : source },
+    {
+      type: 'abuse-reports',
+      value: `${result.total_reports} жалоб от ${result.num_distinct_users} источников за ${result.max_age_days} дн.`,
+      comment: result.last_reported_at
+        ? `${source}, последняя: ${formatDateTime(result.last_reported_at, timeZone)}`
+        : source,
+    },
+  ];
+  if (result.country_code) attributes.push({ type: 'country', value: result.country_code, comment: source });
+  if (result.isp) attributes.push({ type: 'isp', value: result.isp, comment: source });
+  if (result.domain) attributes.push({ type: 'isp-domain', value: result.domain, comment: source });
+  if (result.usage_type) attributes.push({ type: 'usage-type', value: result.usage_type, comment: source });
+  for (const host of result.hostnames) attributes.push({ type: 'hostname', value: host, comment: source });
+  attributes.push({ type: 'link', value: result.url, comment: source });
+  return attributes;
+}
+
 function scoreBadge(score: number): string {
   if (score >= 75) return 'badge badge-critical';
   if (score >= 25) return 'badge badge-high';
@@ -27,16 +56,19 @@ function scoreBadge(score: number): string {
 /**
  * Репутация IP в AbuseIPDB (кнопка «Проверить» у source IP). Запрос идёт через бэкенд — ключ API в браузер не попадает.
  * onUseCountry — подставить страну из AbuseIPDB в форму (кнопка показывается, если страна отличается).
+ * onAddAttributes — добавить результат проверки атрибутами формы (abuseAttributes).
  */
 export default function AbuseIpPanel({
   request,
   currentCountry,
   onUseCountry,
+  onAddAttributes,
   onClose,
 }: {
   request: AbuseIpRequest;
   currentCountry?: string;
   onUseCountry?: (code: string) => void;
+  onAddAttributes?: (attributes: AbuseAttribute[]) => void;
   onClose: () => void;
 }) {
   const { meta } = useApp();
@@ -107,6 +139,13 @@ export default function AbuseIpPanel({
               </div>
             )}
             <div className="actions" style={{ marginTop: '0.6rem' }}>
+              {onAddAttributes && (
+                <button type="button" className="btn btn-outline btn-sm"
+                        title="Оценка, жалобы, страна, провайдер и его домен, тип использования, хосты и ссылка — отдельными атрибутами"
+                        onClick={() => onAddAttributes(abuseAttributes(result, meta.time_zone))}>
+                  Добавить атрибутами
+                </button>
+              )}
               {canUseCountry && (
                 <button type="button" className="btn btn-outline btn-sm"
                         onClick={() => onUseCountry?.(result.country_code as string)}>

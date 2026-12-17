@@ -11,7 +11,7 @@ from app.repositories import (
     TagRepository,
 )
 from app.schemas.report import ReportCreate
-from app.services.incidents import InvalidAttribute, attach_report, normalize_attribute
+from app.services.incidents import InvalidAttribute, attach_report, key_attributes, normalize_attribute
 
 PAGE_SIZE = 20
 
@@ -39,11 +39,19 @@ async def list_reports_page(reports: ReportRepository, flt: ReportFilter, page: 
 
 
 def build_report_attributes(data: ReportCreate) -> list[ReportAttribute]:
-    """Атрибуты нового отчёта: нормализованные, без повторов.
+    """Атрибуты нового отчёта: нормализованные, без повторов и без повторов IP из ключевых полей.
 
     Несколько CVE в одном значении ('CVE-2021-41773, CVE-2021-42013') — отдельные атрибуты.
     Бросает ReportValidationError с путём к строке, где ошибка."""
     seen = set()
+    for type_, value in key_attributes(data):
+        if value:
+            try:
+                type_, _shown, normalized = normalize_attribute(type_, value)
+            except InvalidAttribute:
+                continue
+            seen.add((type_, normalized))
+
     result = []
     for i, item in enumerate(data.attributes):
         cves = normalize.cve_ids(item.value) if item.type == 'vulnerability' else []

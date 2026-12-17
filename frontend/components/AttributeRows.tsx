@@ -52,6 +52,20 @@ export function withAttributes(
 }
 
 /**
+ * Результат проверки AbuseIPDB атрибутами: прежние атрибуты этих типов из проверки (комментарий начинается
+ * с «AbuseIPDB») заменяются, страна ставится, только если её ещё нет (иначе — кнопка «Подставить страну»).
+ */
+export function withAbuseAttributes(
+  rows: AttributeRow[],
+  attributes: { type: string; value: string; comment: string }[],
+): AttributeRow[] {
+  const replaced = new Set(attributes.map((a) => a.type).filter((t) => t !== 'country'));
+  const kept = rows.filter((r) => !(replaced.has(r.type) && r.comment.startsWith('AbuseIPDB')));
+  const hasCountry = Boolean(attributeValue(kept, 'country'));
+  return withAttributes(kept, attributes.filter((a) => a.type !== 'country' || !hasCountry));
+}
+
+/**
  * Ошибки значений атрибутов из ответа 422 (loc = ['body', 'attributes', индекс, 'value']) — у своих строк.
  * Возвращает строки с ошибками; из fieldErrors убирается общее поле value.
  */

@@ -15,6 +15,7 @@ import AttributeRows, {
   filledAttributeRows,
   newAttributeRow,
   withAttributeErrors,
+  withAbuseAttributes,
   withAttributeValue,
   withAttributes,
 } from './AttributeRows';
@@ -75,10 +76,12 @@ function fromIncident(incident: IncidentDetail, timeZone: string): FormState {
   };
 }
 
-/** Атрибуты инцидента -> строки формы (комментарий, Data, CVE, страна, payload…). Ключевые поля атрибутами
- *  не хранятся — они уже в полях формы. */
+/** Атрибуты инцидента -> строки формы (комментарий, Data, CVE, страна, payload, IP других отчётов…).
+ *  Собственные IP инцидента уже в ключевых полях формы — строками не дублируются. */
 function incidentRows(incident: IncidentDetail): AttributeRow[] {
-  return withAttributes(initialRows(), incident.attributes);
+  const isKeyIp = (type: string, value: string) =>
+    (type === 'ip-src' && value === incident.source_ip) || (type === 'ip-dst' && value === incident.destination_ip);
+  return withAttributes(initialRows(), incident.attributes.filter((a) => !isKeyIp(a.type, a.value)));
 }
 
 /**
@@ -325,6 +328,10 @@ export default function ReportForm({ incident }: { incident?: IncidentDetail }) 
             request={abuseCheck}
             currentCountry={attributeValue(rows, 'country')}
             onUseCountry={(code) => setRows((list) => withAttributeValue(list, 'country', code))}
+            onAddAttributes={(attributes) => {
+              setRows((list) => withAbuseAttributes(list, attributes));
+              notify({ level: 'success', text: 'Результаты проверки AbuseIPDB добавлены атрибутами' });
+            }}
             onClose={() => setAbuseCheck(null)}
           />
         )}

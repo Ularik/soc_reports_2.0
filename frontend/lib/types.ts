@@ -135,7 +135,7 @@ export interface IncidentPage {
   page_size: number;
 }
 
-/** Совпавшее значение: тип атрибута у этого инцидента и у другого (хост может совпасть с доменом — группа host) */
+/** Совпавшее значение: тип атрибута у этого инцидента и у другого (ip-src может совпасть с ip-dst) */
 export interface CorrelationMatch {
   type: string;
   label: string;

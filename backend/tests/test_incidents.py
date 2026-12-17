@@ -150,26 +150,29 @@ async def test_correlation_across_organizations(auth_client, org, other_org):
     [corr] = second['correlations']
     assert corr['incident']['id'] == first['incident']['id']
     assert corr['incident']['organization']['name_en'] == 'FIN'
-    # IP — только колонки (не атрибуты), поэтому совпадение — по CVE
     assert {(m['type'], m['other_type'], m['value']) for m in corr['matches']} == {
-        ('vulnerability', 'vulnerability', 'CVE-2021-41773')}
+        ('ip-src', 'ip-src', '10.0.0.1'), ('vulnerability', 'vulnerability', 'CVE-2021-41773')}
     assert {'level': 'warning', 'text': 'Совпадения с другими инцидентами: 1'} in second['notices']
 
     # корреляция видна и со стороны первого инцидента
     back = (await auth_client.get(f"/api/incidents/{first['incident']['id']}/correlations")).json()
     assert [c['incident']['id'] for c in back] == [second['incident']['id']]
 
-    # общий IP без общих атрибутов — не корреляция (такие инциденты показывает панель «тот же IP»)
-    third = await post_report(auth_client, organization_id=other_org.id, destination_ip='172.31.0.9', attributes=[])
-    assert third['correlations'] == []
+    # IP источника одного инцидента совпадает с IP назначения другого (группа ip)
+    third = await post_report(auth_client, organization_id=other_org.id, source_ip='172.31.0.9',
+                              destination_ip='10.0.0.1', attributes=[])
+    matches = {(c['incident']['id'], m['type'], m['other_type'])
+               for c in third['correlations'] for m in c['matches']}
+    assert (first['incident']['id'], 'ip-dst', 'ip-src') in matches
 
 
 async def test_attribute_types_defaults(auth_client, org, other_org):
     types = {t['name']: t for t in (await auth_client.get('/api/attribute-types')).json()}
     assert types['vulnerability']['correlate_default'] is True and types['hostname']['correlate_default'] is False
     assert types['payload']['misp_type'] == 'pattern-in-traffic'
-    # удалены миграцией 0014: ключевые поля — только колонки
-    assert not {'ip-src', 'ip-dst', 'port', 'attack-type', 'detection-tool', 'sha256'} & set(types)
+    assert types['ip-src']['correlate_default'] is True and types['ip-dst']['correlate_default'] is True
+    # удалены миграцией 0014: порт, тип атаки и средство — только колонки
+    assert not {'port', 'attack-type', 'detection-tool', 'sha256'} & set(types)
 
     # хост по умолчанию не коррелирует; включили — коррелируют новые атрибуты, старые не меняются
     first = await post_report(auth_client, organization_id=org.id, source_ip='10.1.1.1', attributes=[HOST])
@@ -246,9 +249,10 @@ async def test_similar_incidents_by_ip(auth_client, org, other_org):
 
 async def test_incident_correlation_by_fields(auth_client, org, other_org):
     url_attr = {'type': 'url', 'value': 'http://evil.example/x'}
+    # другой IP источника у второго — совпадения только по CVE и URL
     first = await post_report(auth_client, organization_id=org.id, attributes=[CVES, HOST, url_attr])
-    second = await post_report(auth_client, organization_id=other_org.id, destination_ip='172.16.0.5',
-                               attributes=[CVES, url_attr])
+    second = await post_report(auth_client, organization_id=other_org.id, source_ip='10.7.7.7',
+                               destination_ip='172.16.0.5', attributes=[CVES, url_attr])
     incident_id = second['incident']['id']
     url = f'/api/incidents/{incident_id}/correlation-fields'
 
@@ -266,7 +270,7 @@ async def test_incident_correlation_by_fields(auth_client, org, other_org):
 
     # галочка поля действует на атрибуты из новых отчётов этого инцидента
     await auth_client.put(url, json={'fields': {'vulnerability': False}})
-    await post_report(auth_client, organization_id=other_org.id, incident_id=incident_id,
+    await post_report(auth_client, organization_id=other_org.id, incident_id=incident_id, source_ip='10.7.7.7',
                       destination_ip='172.16.0.5', attributes=[{'type': 'vulnerability', 'value': 'CVE-2023-0001'}])
     detail = (await auth_client.get(f'/api/incidents/{incident_id}')).json()
     assert {a['value']: a['disable_correlation'] for a in detail['attributes'] if a['type'] == 'vulnerability'} == {
@@ -298,19 +302,20 @@ async def test_report_attributes_become_incident_attributes(auth_client, org):
     body = await post_report(auth_client, organization_id=org.id, attributes=[
         {'type': 'country', 'value': ' ru '},
         {'type': 'url', 'value': 'http://evil.example/x', 'comment': 'C2'},
-        {'type': 'hostname', 'value': '10.9.9.9'},            # хост, введённый как IP, — остаётся хостом
+        {'type': 'hostname', 'value': '10.9.9.9'},            # хост-IP -> IP назначения
+        {'type': 'ip-dst', 'value': '192.168.1.10'},          # повтор ключевого поля — не сохраняется
         {'type': 'vulnerability', 'value': 'CVE-2021-41773, cve-2021-41773'},  # повтор внутри значения
     ])
     report = body['report']
     assert [(a['type'], a['value'], a['comment']) for a in report['attributes']] == [
-        ('country', 'RU', ''), ('url', 'http://evil.example/x', 'C2'), ('hostname', '10.9.9.9', ''),
+        ('country', 'RU', ''), ('url', 'http://evil.example/x', 'C2'), ('ip-dst', '10.9.9.9', ''),
         ('vulnerability', 'CVE-2021-41773', '')]
 
     detail = (await auth_client.get(f"/api/incidents/{body['incident']['id']}")).json()
     by_value = {a['value']: a for a in detail['attributes']}
     assert by_value['RU']['type'] == 'country' and by_value['RU']['report_id'] == report['id']
     assert by_value['http://evil.example/x']['comment'] == 'C2'
-    assert [a['value'] for a in detail['attributes'] if a['type'] == 'hostname'] == ['10.9.9.9']
+    assert {a['value'] for a in detail['attributes'] if a['type'] == 'ip-dst'} == {'192.168.1.10', '10.9.9.9'}
 
     # второй отчёт с той же страной: у отчёта своя копия, в инциденте — без дубля
     second = await post_report(auth_client, organization_id=org.id, attributes=[{'type': 'country', 'value': 'RU'}])
@@ -329,3 +334,29 @@ async def test_report_attribute_validation(auth_client, org):
                                                            'attributes': [{'type': 'password', 'value': 'x'}]})
     assert unknown.status_code == 422
     assert (await auth_client.get('/api/reports')).json()['total'] == 0  # ничего не сохранено
+
+
+async def test_abuseipdb_attributes(auth_client, org):
+    """Результат проверки AbuseIPDB — отдельными атрибутами (кнопка «Добавить атрибутами»)."""
+    body = await post_report(auth_client, organization_id=org.id, attributes=[
+        {'type': 'abuse-score', 'value': ' 87% ', 'comment': 'AbuseIPDB, 185.220.101.1: Tor'},
+        {'type': 'abuse-reports', 'value': '12 жалоб от 5 источников за 90 дн.'},
+        {'type': 'isp', 'value': 'Hetzner  Online GmbH', 'comment': 'AbuseIPDB'},
+        {'type': 'isp-domain', 'value': 'Hetzner.com'},
+        {'type': 'usage-type', 'value': 'Data Center/Web Hosting/Transit'},
+        {'type': 'link', 'value': 'https://www.abuseipdb.com/check/185.220.101.1'},
+    ])
+    assert [(a['type'], a['value']) for a in body['report']['attributes']] == [
+        ('abuse-score', '87'), ('abuse-reports', '12 жалоб от 5 источников за 90 дн.'),
+        ('isp', 'Hetzner Online GmbH'), ('isp-domain', 'hetzner.com'), ('usage-type', 'Data Center/Web Hosting/Transit'),
+        ('link', 'https://www.abuseipdb.com/check/185.220.101.1')]
+
+    types = {t['name']: t for t in (await auth_client.get('/api/attribute-types')).json()}
+    assert types['link']['misp_type'] == 'link' and types['abuse-score']['category'] == 'External analysis'
+    assert types['isp-domain']['misp_type'] == 'domain'
+    assert not any(types[name]['correlate_default']
+                   for name in ('abuse-score', 'abuse-reports', 'isp', 'isp-domain', 'usage-type'))
+
+    bad = await auth_client.post('/api/reports', json={**REPORT, 'organization_id': org.id,
+                                                       'attributes': [{'type': 'abuse-score', 'value': '150'}]})
+    assert bad.status_code == 422

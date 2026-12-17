@@ -115,6 +115,11 @@ def attribute_value(kind: str, value: str) -> tuple[str, str]:
     elif kind == 'country':
         shown = country(raw)
         normalized = shown.casefold()
+    elif kind == 'score':  # процент 0–100 (AbuseIPDB Confidence Score)
+        number = raw.rstrip('%').strip()
+        if not number.isdigit() or int(number) > 100:
+            raise ValueError('Укажите число от 0 до 100.')
+        shown = normalized = str(int(number))
     elif kind == 'text':
         shown = collapse_spaces(raw)
         normalized = shown.casefold()
