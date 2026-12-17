@@ -2,7 +2,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.orm import aliased
 
 from app.constants import INCIDENT_CLOSED_STATUSES
@@ -97,6 +97,22 @@ class IncidentRepository(SQLAlchemyRepository[Incident]):
             .order_by(Report.detection_date.desc(), Report.id.desc())
         )
         return result.all()
+
+    async def remove(self, incident: Incident, *, with_reports: bool) -> list[int]:
+        """Удаляет инцидент с атрибутами и тегами (без commit). Отчёты удаляются (with_reports)
+        или остаются без инцидента. Возвращает id удалённых отчётов.
+
+        Каскады делаются явно, а не через ON DELETE: в SQLite (тесты) внешние ключи не проверяются."""
+        await self.session.execute(delete(IncidentAttribute).where(IncidentAttribute.incident_id == incident.id))
+        reports = await self.reports_of(incident.id)
+        if with_reports:
+            for report in reports:
+                await self.session.delete(report)
+        else:
+            for report in reports:
+                report.incident_id = None
+        await self.session.delete(incident)
+        return [report.id for report in reports] if with_reports else []
 
     async def last_direct_with_attack_type(self, attack_type: str) -> Incident | None:
         """Последний инцидент с этим типом угрозы, созданный напрямую (без отчётов)."""

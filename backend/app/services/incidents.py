@@ -17,6 +17,8 @@ import math
 from collections.abc import Sequence
 from datetime import timedelta
 
+from sqlalchemy import update
+
 from app import normalize
 from app.constants import (
     ATTRIBUTE_TYPES,
@@ -170,6 +172,28 @@ def add_report_to(incident: Incident, report: Report) -> None:
     incident.severity = higher_risk(incident.severity, report.risk_assessment)
     if incident.destination_port is None and report.destination_port is not None:
         incident.destination_port = report.destination_port
+
+
+async def delete_report(incidents: IncidentRepository, report: Report) -> Incident | None:
+    """Удаляет отчёт и пересчитывает сводные поля его инцидента (возвращает инцидент, если он был).
+
+    Инцидент остаётся, даже если отчётов в нём не осталось; атрибуты, скопированные из отчёта,
+    остаются у инцидента (как добавленные вручную) — то же значение могло прийти и в других отчётах."""
+    incident = await incidents.get(report.incident_id) if report.incident_id else None
+    await incidents.session.execute(
+        update(IncidentAttribute).where(IncidentAttribute.report_id == report.id).values(report_id=None)
+        .execution_options(synchronize_session='fetch'))
+    await incidents.session.delete(report)
+    await incidents.session.flush()
+    if incident is not None:
+        remaining = await incidents.reports_of(incident.id)
+        incident.reports_count = len(remaining)
+        if remaining:
+            dates = [r.detection_date for r in remaining]
+            incident.first_seen = min(dates, key=_comparable)
+            incident.last_seen = max(dates, key=_comparable)
+    await incidents.commit()
+    return incident
 
 
 def _comparable(value):

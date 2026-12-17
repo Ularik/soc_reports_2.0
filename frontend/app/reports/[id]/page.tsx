@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { ApiError, apiGet, downloadFile } from '@/lib/api';
+import { ApiError, apiGet, apiSend, downloadFile } from '@/lib/api';
 import { RISK_BADGE, countryName, formatDateTime, ipPort } from '@/lib/format';
 import type { Report } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
@@ -12,9 +12,11 @@ import SendActions from '@/components/SendActions';
 export default function ReportDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { meta } = useApp();
+  const { meta, user, notify } = useApp();
+  const canDelete = Boolean(user?.is_staff || user?.is_superuser);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     apiGet<Report>(`/reports/${id}`)
@@ -24,6 +26,21 @@ export default function ReportDetailPage() {
 
   if (error) return <div className="alert alert-error">{error}</div>;
   if (!report) return <p className="muted">Загрузка…</p>;
+
+  async function remove() {
+    if (!report) return;
+    const where = report.incident_id ? ` Инцидент #${report.incident_id} останется.` : '';
+    if (!window.confirm(`Удалить отчёт #${report.id}?${where} Отправленное во внешние сервисы там не удалится.`)) return;
+    setDeleting(true);
+    try {
+      await apiSend('DELETE', `/reports/${report.id}`);
+      notify({ level: 'success', text: `Отчёт #${report.id} удалён` });
+      router.push(report.incident_id ? `/incidents/${report.incident_id}` : '/reports');
+    } catch (err) {
+      notify({ level: 'error', text: err instanceof ApiError ? err.message : 'Не удалось удалить отчёт' });
+      setDeleting(false);
+    }
+  }
 
   const values = (type: string) => report.attributes.filter((a) => a.type === type).map((a) => a.value);
   const countries = values('country');
@@ -68,6 +85,11 @@ export default function ReportDetailPage() {
           <button className="btn btn-primary" onClick={() => downloadFile(`/reports/${report.id}/pdf`)}>
             Скачать PDF
           </button>
+          {canDelete && (
+            <button className="btn btn-danger" disabled={deleting} onClick={remove}>
+              {deleting ? 'Удаление…' : 'Удалить'}
+            </button>
+          )}
         </div>
       </div>
       <div className="card">

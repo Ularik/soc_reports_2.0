@@ -334,6 +334,17 @@ textarea.input {
   color: #fff;
 }
 
+.btn-danger {
+  background: #fff;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: #fff;
+}
+
 .btn-outline {
   background: #fff;
   border-color: #c9ced6;

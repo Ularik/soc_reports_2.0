@@ -360,3 +360,54 @@ async def test_abuseipdb_attributes(auth_client, org):
     bad = await auth_client.post('/api/reports', json={**REPORT, 'organization_id': org.id,
                                                        'attributes': [{'type': 'abuse-score', 'value': '150'}]})
     assert bad.status_code == 422
+
+
+# --- удаление ---
+
+async def test_delete_report_recalculates_incident(auth_client, org):
+    first = await post_report(auth_client, organization_id=org.id)
+    second = await post_report(auth_client, organization_id=org.id, detection_date='2026/12/11 20:00:00')
+    incident_id = first['incident']['id']
+    assert second['incident']['id'] == incident_id
+
+    response = await auth_client.delete(f"/api/reports/{second['report']['id']}")
+    assert response.status_code == 204, response.text
+    assert (await auth_client.get(f"/api/reports/{second['report']['id']}")).status_code == 404
+
+    detail = (await auth_client.get(f'/api/incidents/{incident_id}')).json()
+    assert detail['reports_count'] == 1
+    assert [r['id'] for r in detail['reports']] == [first['report']['id']]
+    assert detail['last_seen'].startswith('2026-12-11T08:44:25')
+    # атрибуты из отчётов остаются у инцидента
+    assert any(a['type'] == 'vulnerability' for a in detail['attributes'])
+
+    # последний отчёт: инцидент остаётся пустым
+    assert (await auth_client.delete(f"/api/reports/{first['report']['id']}")).status_code == 204
+    detail = (await auth_client.get(f'/api/incidents/{incident_id}')).json()
+    assert detail['reports_count'] == 0 and detail['reports'] == []
+
+    assert (await auth_client.delete(f"/api/reports/{first['report']['id']}")).status_code == 404
+
+
+async def test_delete_incident_keeps_or_deletes_reports(auth_client, org):
+    kept = await post_report(auth_client, organization_id=org.id, tags=['scan'])
+    response = await auth_client.delete(f"/api/incidents/{kept['incident']['id']}")
+    assert response.status_code == 204, response.text
+    assert (await auth_client.get(f"/api/incidents/{kept['incident']['id']}")).status_code == 404
+    report = (await auth_client.get(f"/api/reports/{kept['report']['id']}")).json()
+    assert report['incident_id'] is None
+
+    removed = await post_report(auth_client, organization_id=org.id, destination_port=80)
+    response = await auth_client.delete(f"/api/incidents/{removed['incident']['id']}?with_reports=true")
+    assert response.status_code == 204, response.text
+    assert (await auth_client.get(f"/api/reports/{removed['report']['id']}")).status_code == 404
+    # тег остаётся в справочнике
+    assert [t['name'] for t in (await auth_client.get('/api/tags')).json()] == ['scan']
+
+
+async def test_delete_requires_staff(auth_client, org, user, db):
+    body = await post_report(auth_client, organization_id=org.id)
+    user.is_staff = False
+    await db.commit()
+    assert (await auth_client.delete(f"/api/reports/{body['report']['id']}")).status_code == 403
+    assert (await auth_client.delete(f"/api/incidents/{body['incident']['id']}")).status_code == 403
