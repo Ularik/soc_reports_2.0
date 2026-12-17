@@ -3,9 +3,9 @@
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ApiError, apiGet, qs } from '@/lib/api';
+import { ApiError, apiGet, apiSend, qs } from '@/lib/api';
 import { RISK_BADGE, STATUS_BADGE, formatDateTime, ipPort } from '@/lib/format';
-import type { IncidentPage, Organization } from '@/lib/types';
+import type { IncidentListItem, IncidentPage, Organization } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import { TagList, normalizeTag } from '@/components/TagInput';
 
@@ -15,7 +15,8 @@ type Filter = Record<(typeof FILTER_KEYS)[number], string>;
 function IncidentList() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { meta } = useApp();
+  const { meta, user, notify } = useApp();
+  const canDelete = Boolean(user?.is_staff || user?.is_superuser);
 
   const current = Object.fromEntries(FILTER_KEYS.map((k) => [k, searchParams.get(k) ?? ''])) as Filter;
   const page = Number(searchParams.get('page') ?? '1') || 1;
@@ -25,6 +26,8 @@ function IncidentList() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [data, setData] = useState<IncidentPage | null>(null);
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useEffect(() => {
     apiGet<Organization[]>('/organizations').then(setOrganizations).catch(() => undefined);
@@ -36,11 +39,33 @@ function IncidentList() {
     apiGet<IncidentPage>(`/incidents${qs({ ...current, page })}`)
       .then(setData)
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Не удалось загрузить инциденты'));
-  }, [queryKey]); // current и page выводятся из queryKey
+  }, [queryKey, reload]); // current и page выводятся из queryKey
 
   const go = (params: Record<string, string | number>) => router.push(`/incidents${qs(params)}`);
   const statusLabel = (value: string) => meta.incident_statuses.find((s) => s.value === value)?.label ?? value;
   const set = (key: keyof Filter, value: string) => setFilter((f) => ({ ...f, [key]: value }));
+
+  async function remove(i: IncidentListItem) {
+    if (!window.confirm(`Удалить инцидент #${i.id} «${i.title}» с атрибутами? Событие в MISP, если отправлялось, останется.`)) return;
+    const withReports = i.reports_count > 0 && window.confirm(
+      `Удалить также отчёты инцидента #${i.id} (${i.reports_count})?
+
+`
+      + 'OK — удалить отчёты, Отмена — оставить их без инцидента.');
+    setDeletingId(i.id);
+    try {
+      await apiSend('DELETE', `/incidents/${i.id}${withReports ? '?with_reports=true' : ''}`);
+      notify({ level: 'success', text: `Инцидент #${i.id} удалён` });
+      // удалён последний инцидент на странице — на предыдущую
+      if (data && data.items.length === 1 && page > 1) go({ ...current, page: page - 1 });
+      else setReload((n) => n + 1);
+    } catch (err) {
+      notify({ level: 'error', text: err instanceof ApiError ? err.message : 'Не удалось удалить инцидент' });
+    } finally {
+      setDeletingId(null);
+    }
+  }
+  const columns = canDelete ? 11 : 10;
 
   return (
     <>
@@ -105,6 +130,7 @@ function IncidentList() {
               <th className="num">Отчётов</th>
               <th>Последний раз</th>
               <th>Теги</th>
+              {canDelete && <th />}
             </tr>
           </thead>
           <tbody>
@@ -122,16 +148,24 @@ function IncidentList() {
                 <td className="num">{i.reports_count}</td>
                 <td className="nowrap">{formatDateTime(i.last_seen, meta.time_zone)}</td>
                 <td><TagList tags={i.tags} /></td>
+                {canDelete && (
+                  <td className="nowrap">
+                    <button type="button" className="btn btn-danger-link small" disabled={deletingId === i.id}
+                            title={`Удалить инцидент #${i.id}`} onClick={() => remove(i)}>
+                      {deletingId === i.id ? 'Удаление…' : 'Удалить'}
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
             {data && !data.items.length && (
               <tr>
-                <td colSpan={10} className="center muted">Инцидентов не найдено</td>
+                <td colSpan={columns} className="center muted">Инцидентов не найдено</td>
               </tr>
             )}
             {!data && !error && (
               <tr>
-                <td colSpan={10} className="center muted">Загрузка…</td>
+                <td colSpan={columns} className="center muted">Загрузка…</td>
               </tr>
             )}
           </tbody>

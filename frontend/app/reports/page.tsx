@@ -3,15 +3,16 @@
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ApiError, apiGet, qs } from '@/lib/api';
+import { ApiError, apiGet, apiSend, qs } from '@/lib/api';
 import { RISK_BADGE, formatDateTime, ipPort } from '@/lib/format';
-import type { ReportPage } from '@/lib/types';
+import type { ReportListItem, ReportPage } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 
 function ReportList() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { meta } = useApp();
+  const { meta, user, notify } = useApp();
+  const canDelete = Boolean(user?.is_staff || user?.is_superuser);
   const start = searchParams.get('start') ?? '';
   const end = searchParams.get('end') ?? '';
   const page = Number(searchParams.get('page') ?? '1') || 1;
@@ -19,6 +20,8 @@ function ReportList() {
   const [filter, setFilter] = useState({ start, end });
   const [data, setData] = useState<ReportPage | null>(null);
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   useEffect(() => {
     setFilter({ start, end });
@@ -26,9 +29,27 @@ function ReportList() {
     apiGet<ReportPage>(`/reports${qs({ start, end, page })}`)
       .then(setData)
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Не удалось загрузить отчёты'));
-  }, [start, end, page]);
+  }, [start, end, page, reload]);
 
   const go = (params: Record<string, string | number>) => router.push(`/reports${qs(params)}`);
+
+  async function remove(r: ReportListItem) {
+    const where = r.incident_id ? ` Инцидент #${r.incident_id} останется.` : '';
+    if (!window.confirm(`Удалить отчёт #${r.id}?${where} Отправленное во внешние сервисы там не удалится.`)) return;
+    setDeletingId(r.id);
+    try {
+      await apiSend('DELETE', `/reports/${r.id}`);
+      notify({ level: 'success', text: `Отчёт #${r.id} удалён` });
+      // удалён последний отчёт на странице — на предыдущую
+      if (data && data.items.length === 1 && page > 1) go({ start, end, page: page - 1 });
+      else setReload((n) => n + 1);
+    } catch (err) {
+      notify({ level: 'error', text: err instanceof ApiError ? err.message : 'Не удалось удалить отчёт' });
+    } finally {
+      setDeletingId(null);
+    }
+  }
+  const columns = canDelete ? 9 : 8;
 
   return (
     <>
@@ -69,6 +90,7 @@ function ReportList() {
               <th>Средство</th>
               <th>Критичность</th>
               <th>Инцидент</th>
+              {canDelete && <th />}
             </tr>
           </thead>
           <tbody>
@@ -88,16 +110,24 @@ function ReportList() {
                 <td>
                   {r.incident_id ? <Link href={`/incidents/${r.incident_id}`}>#{r.incident_id}</Link> : '—'}
                 </td>
+                {canDelete && (
+                  <td className="nowrap">
+                    <button type="button" className="btn btn-danger-link small" disabled={deletingId === r.id}
+                            title={`Удалить отчёт #${r.id}`} onClick={() => remove(r)}>
+                      {deletingId === r.id ? 'Удаление…' : 'Удалить'}
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
             {data && !data.items.length && (
               <tr>
-                <td colSpan={8} className="center muted">Нет отчетов за выбранный период</td>
+                <td colSpan={columns} className="center muted">Нет отчетов за выбранный период</td>
               </tr>
             )}
             {!data && !error && (
               <tr>
-                <td colSpan={8} className="center muted">Загрузка…</td>
+                <td colSpan={columns} className="center muted">Загрузка…</td>
               </tr>
             )}
           </tbody>
