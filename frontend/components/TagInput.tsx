@@ -9,17 +9,23 @@ export function normalizeTag(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase().replace(/\s*:\s*/g, ':');
 }
 
-/** Ввод тегов: Enter, запятая или выбор из подсказок добавляют тег, × — удаляет. */
+/** Пространство тегов категорий AbuseIPDB (миграция 0016): они показываются кнопками быстрого выбора. */
+const PRESET_NAMESPACE = 'abuseipdb';
+
+/** Ввод тегов: Enter, запятая или выбор из подсказок добавляют тег, × — удаляет.
+ *  Под полем — категории AbuseIPDB: клик включает/выключает тег, можно выбрать несколько. */
 export default function TagInput({
   id,
   value,
   onChange,
   placeholder = 'tlp:amber, mitre:t1190, scan…',
+  presets = true,
 }: {
   id?: string;
   value: string[];
   onChange: (tags: string[]) => void;
   placeholder?: string;
+  presets?: boolean;
 }) {
   const listId = useId();
   const [draft, setDraft] = useState('');
@@ -52,33 +58,54 @@ export default function TagInput({
     else setDraft(text);
   }
 
+  function toggle(name: string) {
+    onChange(value.includes(name) ? value.filter((t) => t !== name) : [...value, name]);
+  }
+
+  const presetTags = presets ? known.filter((t) => t.namespace === PRESET_NAMESPACE) : [];
+
   return (
-    <div className="tag-input">
-      {value.map((name) => (
-        <span key={name} className="tag">
-          {name}
-          <button type="button" className="tag-remove" aria-label={`Убрать тег ${name}`}
-                  onClick={() => onChange(value.filter((t) => t !== name))}>
-            ×
-          </button>
-        </span>
-      ))}
-      <input
-        id={id}
-        className="tag-input-field"
-        list={listId}
-        value={draft}
-        placeholder={value.length ? '' : placeholder}
-        autoComplete="off"
-        onChange={(e) => change(e.target.value)}
-        onKeyDown={keyDown}
-        onBlur={() => draft.trim() && add(draft)}
-      />
-      <datalist id={listId}>
-        {known.filter((t) => !value.includes(t.name)).map((t) => (
-          <option key={t.id} value={t.name} />
+    <div className="tag-field">
+      <div className="tag-input">
+        {value.map((name) => (
+          <span key={name} className="tag">
+            {name}
+            <button type="button" className="tag-remove" aria-label={`Убрать тег ${name}`}
+                    onClick={() => onChange(value.filter((t) => t !== name))}>
+              ×
+            </button>
+          </span>
         ))}
-      </datalist>
+        <input
+          id={id}
+          className="tag-input-field"
+          list={listId}
+          value={draft}
+          placeholder={value.length ? '' : placeholder}
+          autoComplete="off"
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={keyDown}
+          onBlur={() => draft.trim() && add(draft)}
+        />
+        <datalist id={listId}>
+          {known.filter((t) => !value.includes(t.name)).map((t) => (
+            <option key={t.id} value={t.name} />
+          ))}
+        </datalist>
+      </div>
+      {presetTags.length > 0 && (
+        <div className="tag-presets" role="group" aria-label="Категории AbuseIPDB">
+          {presetTags.map((t) => {
+            const on = value.includes(t.name);
+            return (
+              <button key={t.id} type="button" className={`tag tag-preset${on ? ' is-on' : ''}`}
+                      aria-pressed={on} onClick={() => toggle(t.name)}>
+                {t.name.slice(PRESET_NAMESPACE.length + 1)}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
