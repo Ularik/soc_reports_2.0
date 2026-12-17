@@ -5,6 +5,7 @@
 """
 import ipaddress
 import logging
+from collections import Counter
 from datetime import datetime
 
 import httpx
@@ -30,6 +31,29 @@ class NotPublicIp(ValueError):
 COMMENT_PREFIX = 'AbuseIPDB'
 # типы атрибутов, которые даёт проверка (страна и хосты — общие типы, заменяются только с меткой в комментарии)
 ATTRIBUTE_TYPES = ('abuse-score', 'abuse-reports', 'country', 'isp', 'isp-domain', 'usage-type', 'hostname', 'link')
+
+# категории жалоб AbuseIPDB (https://www.abuseipdb.com/categories) -> тег; теги заводит миграция 0016
+TAG_NAMESPACE = 'abuseipdb'
+CATEGORIES = {
+    1: 'dns-compromise', 2: 'dns-poisoning', 3: 'fraud-orders', 4: 'ddos-attack', 5: 'ftp-brute-force',
+    6: 'ping-of-death', 7: 'phishing', 8: 'fraud-voip', 9: 'open-proxy', 10: 'web-spam', 11: 'email-spam',
+    12: 'blog-spam', 13: 'vpn-ip', 14: 'port-scan', 15: 'hacking', 16: 'sql-injection', 17: 'spoofing',
+    18: 'brute-force', 19: 'bad-web-bot', 20: 'exploited-host', 21: 'web-app-attack', 22: 'ssh', 23: 'iot-targeted',
+}
+
+
+def category_tags(reports: list[dict] | None) -> list[dict]:
+    """Теги категорий из жалоб (verbose-ответ /check): [{'tag', 'count'}], самые частые первыми.
+    count — в скольких жалобах встретилась категория; неизвестные номера пропускаются."""
+    counts = Counter()
+    for report in reports or []:
+        try:
+            # одна жалоба считается в категории один раз, даже если номер в ней повторён
+            counts.update({int(c) for c in report.get('categories') or [] if int(c) in CATEGORIES})
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return [{'tag': f'{TAG_NAMESPACE}:{CATEGORIES[c]}', 'count': n}
+            for c, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
 
 def is_configured() -> bool:
@@ -101,6 +125,7 @@ def _result(ip: str, data: dict) -> dict:
         'is_whitelisted': bool(data.get('isWhitelisted')),
         'max_age_days': settings.abuseipdb_max_age_days,
         'url': CHECK_PAGE_URL + ip,
+        'category_tags': category_tags(data.get('reports')),
     }
     result['attributes'] = attributes(result)
     return result
@@ -114,7 +139,7 @@ async def check_ip(ip: str) -> dict:
         raise AbuseIpDbError('AbuseIPDB: интеграция не настроена (ABUSEIPDB_API_KEY)')
 
     headers = {'Key': settings.abuseipdb_api_key, 'Accept': 'application/json'}
-    # verbose — нужен countryName
+    # verbose — нужны countryName и жалобы с категориями (из них — подсказка тегов)
     params = {'ipAddress': ip, 'maxAgeInDays': settings.abuseipdb_max_age_days, 'verbose': ''}
     try:
         async with httpx.AsyncClient(base_url=settings.abuseipdb_api_url.rstrip('/'), timeout=TIMEOUT) as client:

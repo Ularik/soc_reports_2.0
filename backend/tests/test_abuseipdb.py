@@ -23,6 +23,14 @@ DATA = {
     'totalReports': 1234,
     'numDistinctUsers': 321,
     'lastReportedAt': '2026-12-15T10:00:00+00:00',
+    # verbose: жалобы с номерами категорий (99 — неизвестная, повтор в одной жалобе считается один раз)
+    'reports': [
+        {'categories': [18, 22]},
+        {'categories': [14, 18, 18]},
+        {'categories': [22, 99]},
+        {'categories': [18]},
+        {'categories': None},
+    ],
 }
 
 
@@ -63,6 +71,9 @@ async def test_check_ip(auth_client, abuseipdb):
         ('abuse-score', '100'), ('abuse-reports', '1234 жалоб от 321 источников за 90 дн.'), ('country', 'DE'),
         ('isp', 'Example ISP'), ('isp-domain', 'example.org'), ('usage-type', 'Reserved'),
         ('hostname', 'tor-exit.example.org'), ('link', 'https://www.abuseipdb.com/check/185.220.101.1')]
+    assert body['category_tags'] == [
+        {'tag': 'abuseipdb:brute-force', 'count': 3}, {'tag': 'abuseipdb:ssh', 'count': 2},
+        {'tag': 'abuseipdb:port-scan', 'count': 1}]
     comments = {a['type']: a['comment'] for a in body['attributes']}
     assert comments['abuse-score'] == 'AbuseIPDB, 185.220.101.1: Tor'
     assert comments['abuse-reports'] == 'AbuseIPDB, 185.220.101.1, последняя: 2026/12/15 10:00'
@@ -140,3 +151,18 @@ async def test_incident_abuseipdb_attributes(auth_client, org, abuseipdb):
     failed = await auth_client.post(url)
     assert failed.status_code == 502
     assert len((await auth_client.get(f'/api/incidents/{incident_id}')).json()['attributes']) == len(attributes)
+
+
+def test_category_tags_match_migration():
+    """Теги категорий из проверки совпадают с заведёнными миграцией 0016 — иначе подсказка создаст новые теги."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.services import abuseipdb as service
+
+    path = Path(__file__).parents[1] / 'alembic' / 'versions' / '0016_abuseipdb_tags.py'
+    spec = importlib.util.spec_from_file_location('migration_0016', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.CATEGORIES == tuple(service.CATEGORIES[i] for i in range(1, 24))
+    assert sorted(service.CATEGORIES) == list(range(1, 24))

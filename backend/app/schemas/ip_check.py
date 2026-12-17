@@ -9,6 +9,13 @@ class AbuseIpAttribute(BaseModel):
     comment: str
 
 
+class AbuseIpCategoryTag(BaseModel):
+    # 'abuseipdb:port-scan'
+    tag: str
+    # в скольких жалобах встретилась категория
+    count: int
+
+
 class AbuseIpCheck(BaseModel):
     """Ответ AbuseIPDB /check по одному IP."""
     ip: str
@@ -31,3 +38,5 @@ class AbuseIpCheck(BaseModel):
     url: str
     # результат отдельными атрибутами (services/abuseipdb.attributes) — форма добавляет их автоматически
     attributes: list[AbuseIpAttribute]
+    # категории жалоб тегами, самые частые первыми — форма предлагает их добавить
+    category_tags: list[AbuseIpCategoryTag]

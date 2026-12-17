@@ -285,6 +285,8 @@ export interface AbuseIpCheck {
   url: string;
   /** результат отдельными атрибутами: оценка, жалобы, страна, провайдер и его домен, тип, хосты, ссылка */
   attributes: AbuseIpAttribute[];
+  /** категории жалоб тегами 'abuseipdb:…', самые частые первыми */
+  category_tags: { tag: string; count: number }[];
 }
 
 export interface AbuseIpAttribute {

@@ -28,18 +28,23 @@ function scoreBadge(score: number): string {
  * Репутация IP в AbuseIPDB (кнопка «Проверить» у source IP). Запрос идёт через бэкенд — ключ API в браузер не попадает.
  * onUseCountry — подставить страну из AbuseIPDB в форму (кнопка показывается, если страна отличается).
  * onAddAttributes — вызывается после каждой успешной проверки: результат отдельными атрибутами (result.attributes).
+ * onAddTags — добавить в форму теги категорий жалоб (result.category_tags); currentTags — уже выбранные теги.
  */
 export default function AbuseIpPanel({
   request,
   currentCountry,
   onUseCountry,
   onAddAttributes,
+  currentTags,
+  onAddTags,
   onClose,
 }: {
   request: AbuseIpRequest;
   currentCountry?: string;
   onUseCountry?: (code: string) => void;
   onAddAttributes?: (attributes: AbuseIpAttribute[]) => void;
+  currentTags?: string[];
+  onAddTags?: (tags: string[]) => void;
   onClose: () => void;
 }) {
   const { meta } = useApp();
@@ -71,6 +76,7 @@ export default function AbuseIpPanel({
   const result = state.kind === 'done' ? state.result : null;
   const canUseCountry =
     result?.country_code && onUseCountry && result.country_code !== (currentCountry ?? '').trim().toUpperCase();
+  const newTags = result ? result.category_tags.map((c) => c.tag).filter((t) => !currentTags?.includes(t)) : [];
 
   return (
     <div className="card">
@@ -117,7 +123,32 @@ export default function AbuseIpPanel({
                 {result.is_whitelisted && <span className="badge badge-ok">В белом списке</span>}
               </div>
             )}
+            {result.category_tags.length > 0 && (
+              <div className="small" style={{ marginTop: '0.4rem' }}>
+                <div className="muted">Категории жалоб{onAddTags ? ' (клик — добавить тег)' : ''}:</div>
+                <div className="tag-presets" style={{ marginTop: '0.25rem' }}>
+                  {result.category_tags.map(({ tag, count }) => {
+                    const added = currentTags?.includes(tag) ?? false;
+                    const label = `${tag.slice(tag.indexOf(':') + 1)} · ${count}`;
+                    return onAddTags ? (
+                      <button key={tag} type="button" className={`tag tag-preset${added ? ' is-on' : ''}`}
+                              disabled={added} title={added ? 'Тег уже добавлен' : `Добавить тег ${tag}`}
+                              onClick={() => onAddTags([tag])}>
+                        {label}
+                      </button>
+                    ) : (
+                      <span key={tag} className="tag">{label}</span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="actions" style={{ marginTop: '0.6rem' }}>
+              {onAddTags && newTags.length > 1 && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => onAddTags(newTags)}>
+                  Добавить все теги ({newTags.length})
+                </button>
+              )}
               {canUseCountry && (
                 <button type="button" className="btn btn-outline btn-sm"
                         onClick={() => onUseCountry?.(result.country_code as string)}>

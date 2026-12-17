@@ -257,7 +257,7 @@ export default function IncidentDetailPage() {
               </label>
               <div className="field span-2">
                 <label htmlFor="incident-tags">Теги</label>
-                <div className="input-group">
+                <div className="input-group align-start">
                   <TagInput id="incident-tags" value={tags} onChange={setTags} />
                   <button type="button" className="btn btn-primary" disabled={saving || !tagsChanged}
                           onClick={saveTags}>

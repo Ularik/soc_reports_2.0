@@ -235,6 +235,8 @@ export default function IncidentForm() {
               setRows((list) => withAbuseAttributes(list, attributes));
               notify({ level: 'success', text: 'Результат проверки AbuseIPDB добавлен в атрибуты' });
             }}
+            currentTags={tags}
+            onAddTags={(names) => setTags((list) => [...list, ...names.filter((t) => !list.includes(t))])}
             onClose={() => setAbuseCheck(null)}
           />
         )}
