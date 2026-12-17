@@ -44,6 +44,9 @@ class ReportCreate(BaseModel):
     incident_id: int | None = None
     # False — не отправлять автоматически (отчёт, добавленный к инциденту из его карточки): только кнопками
     auto_send: bool = True
+    # с incident_id: True — tags заменяют теги инцидента (форма отчёта из карточки показывает их все),
+    # False — добавляются к ним
+    replace_tags: bool = False
 
 
 class ReportAttributeOut(ORMModel):
