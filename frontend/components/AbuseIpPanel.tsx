@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, apiGet, qs } from '@/lib/api';
 import { countryName, formatDateTime } from '@/lib/format';
-import type { AbuseIpCheck } from '@/lib/types';
+import type { AbuseIpAttribute, AbuseIpCheck } from '@/lib/types';
 import { useApp } from './AppProvider';
 
 /** Запрос проверки: n меняется при каждом нажатии «Проверить», чтобы повторная проверка того же IP шла заново. */
@@ -27,26 +27,37 @@ function scoreBadge(score: number): string {
 /**
  * Репутация IP в AbuseIPDB (кнопка «Проверить» у source IP). Запрос идёт через бэкенд — ключ API в браузер не попадает.
  * onUseCountry — подставить страну из AbuseIPDB в форму (кнопка показывается, если страна отличается).
+ * onAddAttributes — вызывается после каждой успешной проверки: результат отдельными атрибутами (result.attributes).
  */
 export default function AbuseIpPanel({
   request,
   currentCountry,
   onUseCountry,
+  onAddAttributes,
   onClose,
 }: {
   request: AbuseIpRequest;
   currentCountry?: string;
   onUseCountry?: (code: string) => void;
+  onAddAttributes?: (attributes: AbuseIpAttribute[]) => void;
   onClose: () => void;
 }) {
   const { meta } = useApp();
   const [state, setState] = useState<State>({ kind: 'loading' });
+  // последний колбэк без перезапуска проверки при каждой перерисовке формы
+  const addAttributes = useRef(onAddAttributes);
+  useEffect(() => {
+    addAttributes.current = onAddAttributes;
+  });
 
   useEffect(() => {
     const controller = new AbortController();
     setState({ kind: 'loading' });
     apiGet<AbuseIpCheck>(`/ip-check/abuseipdb${qs({ ip: request.ip })}`, controller.signal)
-      .then((result) => setState({ kind: 'done', result }))
+      .then((result) => {
+        setState({ kind: 'done', result });
+        addAttributes.current?.(result.attributes);
+      })
       .catch((err) => {
         if (controller.signal.aborted) return;
         setState({

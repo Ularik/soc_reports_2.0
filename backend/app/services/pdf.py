@@ -62,37 +62,40 @@ def _address(ip, port) -> str:
     return f'[{ip}]:{port}' if ':' in str(ip) else f'{ip}:{port}'
 
 
+# атрибуты, у которых в PDF своё место; остальные (URL, хэши, домены…) — строками после основных полей
+_PLACED_TYPES = {'country', 'hostname', 'vulnerability', 'payload', 'data', 'comment'}
+
+
 def report_rows(report, tags: Sequence[str] = ()) -> list[tuple[str, str, bool]]:
     """Строки таблицы PDF: (поле, значение, многострочное)."""
-    payload = (getattr(report, 'payload', '') or '').strip()
-    # отдельный payload есть — поле data_or_payload это Data; иначе как раньше: у WAF (с host) это Payload
-    data_label = 'Data' if payload or not report.host else 'Payload'
+    hosts = report.values('hostname')
 
     rows = [('Дата и время', localtime(report.detection_date).strftime('%Y-%m-%d %H:%M:%S'), False)]
-    if getattr(report, 'incident_id', None):
+    if report.incident_id:
         rows.append(('Инцидент', f'#{report.incident_id}', False))
     rows += [
         ('Тип угрозы', report.attack_type, False),
         ('Источник угрозы', report.source_ip, False),
-        ('Страна', report.country, False),
-        ('Адрес назначения', _address(report.destination_ip, getattr(report, 'destination_port', None)), False),
+        ('Страна', ', '.join(report.values('country')), False),
+        ('Адрес назначения', _address(report.destination_ip, report.destination_port), False),
     ]
-    if report.host:
-        rows.append(('Host', report.host, False))
-    if report.cve:
-        rows.append(('CVE', report.cve, False))
+    if hosts:
+        rows.append(('Host', ', '.join(hosts), False))
+    if cves := report.values('vulnerability'):
+        rows.append(('CVE', ', '.join(cves), False))
     rows += [
         ('Средство обнаружения', report.detection_tool, False),
-        ('Краткое описание', report.short_description, True),
-        ('Методы атаки', report.methods, False),
-        ('Протоколы и порты', report.protocols_ports, False),
         ('Критичность', report.risk_assessment, False),
-        ('Потенциальные последствия', report.potential_impact, True),
-        (data_label, report.data_or_payload, True),
     ]
-    if payload:
-        rows.append(('Payload', payload, True))
-    rows.append(('Реагирование на инцидент', report.response_actions, True))
+    for label, type_ in (('Payload', 'payload'), ('Data', 'data')):
+        if values := report.values(type_):
+            rows.append((label, '\n'.join(values), True))
+    other: dict[str, list[str]] = {}
+    for attribute in report.attributes:
+        if attribute.type not in _PLACED_TYPES:
+            other.setdefault(attribute.label, []).append(attribute.value)
+    rows += [(label, '\n'.join(values), True) for label, values in other.items()]
+    rows.append(('Комментарий', report.comment, True))
     if tags:
         rows.append(('Теги', ', '.join(tags), False))
     return rows

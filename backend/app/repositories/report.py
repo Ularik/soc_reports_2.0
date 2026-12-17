@@ -3,13 +3,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import distinct, func, select, update
+from sqlalchemy import and_, distinct, func, select, update
 
-from app.models import Organization, Report, User
+from app.models import Organization, Report, ReportAttribute, User
 from app.repositories.base import SQLAlchemyRepository
 
 # поля, по которым строятся графики аналитики
 ChartField = Literal['attack_type', 'risk_assessment', 'country']
+
+
+# страна — атрибут отчёта: отчёт без страны даёт NULL, с несколькими странами — по строке на каждую
+_COUNTRY_JOIN = and_(ReportAttribute.report_id == Report.id, ReportAttribute.type == 'country')
 
 
 @dataclass(frozen=True)
@@ -56,14 +60,36 @@ class ReportRepository(SQLAlchemyRepository[Report]):
         )
         return result.all()
 
+    # --- автозаполнение формы по типу угрозы ---
+
+    async def last_with_attack_type(self, attack_type: str) -> Report | None:
+        """Последний созданный отчёт с этим типом угрозы (без учёта регистра)."""
+        result = await self.session.scalars(
+            select(Report).where(func.lower(Report.attack_type) == attack_type.lower())
+            .order_by(Report.created_date.desc(), Report.id.desc()).limit(1)
+        )
+        return result.first()
+
+    async def attack_types(self) -> list[tuple[str, datetime]]:
+        """[(тип угрозы, когда последний раз создан отчёт с ним)]."""
+        result = await self.session.execute(
+            select(Report.attack_type, func.max(Report.created_date))
+            .where(Report.attack_type.is_not(None), Report.attack_type != '')
+            .group_by(Report.attack_type)
+        )
+        return [tuple(row) for row in result]
+
     # --- аналитика ---
 
     async def count_by(self, flt: ReportFilter, field: ChartField) -> list[tuple[str | None, int]]:
         """[(значение поля, количество отчётов)], по убыванию количества."""
-        column = getattr(Report, field)
+        column = ReportAttribute.value if field == 'country' else getattr(Report, field)
         count = func.count(Report.id)
+        query = select(column, count).select_from(Report)
+        if field == 'country':
+            query = query.outerjoin(ReportAttribute, _COUNTRY_JOIN)
         result = await self.session.execute(
-            select(column, count).where(*flt.clauses()).group_by(column).order_by(count.desc(), column)
+            query.where(*flt.clauses()).group_by(column).order_by(count.desc(), column)
         )
         return [tuple(row) for row in result]
 
@@ -71,9 +97,11 @@ class ReportRepository(SQLAlchemyRepository[Report]):
         """Топ пар (source_ip, страна) по числу отчётов."""
         count = func.count(Report.id)
         result = await self.session.execute(
-            select(Report.source_ip, Report.country, count)
+            select(Report.source_ip, ReportAttribute.value, count)
+            .select_from(Report)
+            .outerjoin(ReportAttribute, _COUNTRY_JOIN)
             .where(*flt.clauses())
-            .group_by(Report.source_ip, Report.country)
+            .group_by(Report.source_ip, ReportAttribute.value)
             .order_by(count.desc(), Report.source_ip)
             .limit(limit)
         )

@@ -58,6 +58,14 @@ async def test_check_ip(auth_client, abuseipdb):
     assert body['is_tor'] is True
     assert body['hostnames'] == ['tor-exit.example.org']
     assert body['url'] == 'https://www.abuseipdb.com/check/185.220.101.1'
+    # результат отдельными атрибутами; время последней жалобы — в TIME_ZONE (в тестах UTC)
+    assert [(a['type'], a['value']) for a in body['attributes']] == [
+        ('abuse-score', '100'), ('abuse-reports', '1234 жалоб от 321 источников за 90 дн.'), ('country', 'DE'),
+        ('isp', 'Example ISP'), ('isp-domain', 'example.org'), ('usage-type', 'Reserved'),
+        ('hostname', 'tor-exit.example.org'), ('link', 'https://www.abuseipdb.com/check/185.220.101.1')]
+    comments = {a['type']: a['comment'] for a in body['attributes']}
+    assert comments['abuse-score'] == 'AbuseIPDB, 185.220.101.1: Tor'
+    assert comments['abuse-reports'] == 'AbuseIPDB, 185.220.101.1, последняя: 2026/12/15 10:00'
 
     [request] = abuseipdb.requests
     assert request.url.path == '/api/v2/check'
@@ -103,3 +111,32 @@ async def test_requires_login(client, abuseipdb):
     response = await client.get('/api/ip-check/abuseipdb', params={'ip': '8.8.8.8'})
     assert response.status_code == 401
     assert abuseipdb.requests == []
+
+
+async def test_incident_abuseipdb_attributes(auth_client, org, abuseipdb):
+    """Кнопка «Проверить в AbuseIPDB» на странице инцидента: результат сохраняется атрибутами."""
+    created = await auth_client.post('/api/incidents', json={
+        'organization_id': org.id, 'detection_date': '2026/12/17 10:00:00', 'source_ip': '185.220.101.1',
+        'destination_ip': '10.0.0.1', 'attack_type': 'Scan', 'detection_tool': 'WAF',
+        'attributes': [{'type': 'country', 'value': 'NL'}, {'type': 'isp', 'value': 'Ручной ISP'}]})
+    assert created.status_code == 201, created.text
+    incident_id = created.json()['incident']['id']
+
+    url = f'/api/incidents/{incident_id}/abuseipdb'
+    first = await auth_client.post(url)
+    assert first.status_code == 200, first.text
+    second = await auth_client.post(url)  # повторная проверка заменяет прежние атрибуты, а не дублирует
+    assert second.status_code == 200
+    attributes = second.json()['attributes']
+    pairs = {(a['type'], a['value']) for a in attributes}
+    assert {('abuse-score', '100'), ('isp-domain', 'example.org'), ('hostname', 'tor-exit.example.org'),
+            ('isp', 'Example ISP'), ('isp', 'Ручной ISP')} <= pairs
+    assert [a['value'] for a in attributes if a['type'] == 'country'] == ['NL']  # страна уже была
+    assert sum(a['type'] == 'abuse-score' for a in attributes) == 1
+    assert next(a for a in attributes if a['type'] == 'isp-domain')['disable_correlation'] is True
+    assert len(abuseipdb.requests) == 2
+
+    abuseipdb.status = 429
+    failed = await auth_client.post(url)
+    assert failed.status_code == 502
+    assert len((await auth_client.get(f'/api/incidents/{incident_id}')).json()['attributes']) == len(attributes)

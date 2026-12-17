@@ -15,11 +15,13 @@ const EMPTY = { type: '', value: '', comment: '' };
  */
 export default function IncidentAttributesCard({
   incidentId,
+  sourceIp,
   attributes,
   types,
   onChange,
 }: {
   incidentId: number;
+  sourceIp: string;
   attributes: IncidentAttribute[];
   types: AttributeType[];
   onChange: (result: IncidentAttributes) => void;
@@ -79,6 +81,11 @@ export default function IncidentAttributesCard({
     }
   }
 
+  // проверка IP источника в AbuseIPDB: результат сохраняется атрибутами (прежние из проверки заменяются)
+  const checkAbuseIp = () =>
+    run(() => apiSend<IncidentAttributes>('POST', `/incidents/${incidentId}/abuseipdb`),
+        `Результат проверки ${sourceIp} в AbuseIPDB добавлен в атрибуты`);
+
   const remove = (a: IncidentAttribute) =>
     run(() => apiSend<IncidentAttributes>('DELETE', `${base}/${a.id}`), `Атрибут «${a.label}: ${a.value}» удалён`);
 
@@ -91,7 +98,13 @@ export default function IncidentAttributesCard({
 
   return (
     <section className="card">
-      <div className="card-header">Атрибуты ({attributes.length})</div>
+      <div className="card-header row-between">
+        <span>Атрибуты ({attributes.length})</span>
+        <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={checkAbuseIp}
+                title="Проверить IP источника в AbuseIPDB и сохранить результат атрибутами (прежние из проверки заменяются)">
+          Проверить в AbuseIPDB
+        </button>
+      </div>
       <div className="table-wrap">
         <table className="table table-compact">
           <thead>

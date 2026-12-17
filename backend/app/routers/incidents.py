@@ -35,7 +35,8 @@ from app.schemas import (
     SimilarIncident,
     TagOut,
 )
-from app.services import misp
+from app.routers.ip_check import check_ip_or_http_error
+from app.services import abuseipdb, misp
 from app.services.incidents import (
     IncidentValidationError,
     InvalidAttribute,
@@ -171,6 +172,40 @@ async def add_attribute(
     if (attribute.type, attribute.value_normalized) in await incidents.attribute_keys(incident.id):
         raise HTTPException(status.HTTP_409_CONFLICT, f'Атрибут «{attribute.label}: {attribute.value}» уже есть')
     await incidents.add(attribute)
+    return await _attributes(incidents, incident.id)
+
+
+@router.post('/incidents/{incident_id}/abuseipdb', response_model=IncidentAttributes,
+             responses={400: {}, 502: {}, 503: {}})
+async def add_abuseipdb_attributes(incident_id: int, incidents: IncidentRepo, types: AttributeTypeRepo,
+                                   _: CurrentUser):
+    """Проверить IP источника в AbuseIPDB и сохранить результат атрибутами инцидента.
+
+    Прежние атрибуты из проверки (комментарий начинается с «AbuseIPDB») заменяются; страна добавляется,
+    только если её у инцидента нет; совпадающие значения не дублируются."""
+    incident = await _get_incident(incidents, incident_id)
+    result = await check_ip_or_http_error(normalize.ip(str(incident.source_ip)))
+
+    for old in await incidents.attributes_of(incident.id):
+        if old.type in abuseipdb.ATTRIBUTE_TYPES and old.comment.startswith(abuseipdb.COMMENT_PREFIX):
+            await incidents.delete(old, commit=False)
+    await incidents.session.flush()
+
+    keys = await incidents.attribute_keys(incident.id)
+    has_country = any(type_ == 'country' for type_, _value in keys)
+    defaults = incident_defaults(incident, await types.correlate_defaults())
+    for item in result['attributes']:
+        if item['type'] == 'country' and has_country:
+            continue
+        try:
+            attribute = build_attribute(incident.id, item['type'], item['value'], defaults, comment=item['comment'])
+        except InvalidAttribute:
+            continue  # значение не прошло проверку типа (например странный hostname) — пропускаем
+        if (attribute.type, attribute.value_normalized) in keys:
+            continue
+        keys.add((attribute.type, attribute.value_normalized))
+        await incidents.add(attribute, commit=False)
+    await incidents.commit()
     return await _attributes(incidents, incident.id)
 
 

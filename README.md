@@ -56,7 +56,7 @@ alembic/          миграции
 Логи в БД пишет отдельный поток через очередь: запрос не ждёт ни базу, ни Telegram.
 
 Правило для async: ленивой загрузки связей нет. `Report.user` и `Report.organization` грузятся JOIN-ом,
-обращение к `Report.pattern` без явной загрузки — ошибка (`lazy='raise'`). Новую связь загружайте в запросе
+`Report.attributes` — вторым запросом (`selectin`). Новую связь загружайте в запросе
 репозитория (`selectinload`/`joinedload`).
 
 Новая миграция: `alembic revision --autogenerate -m "..."`. Autogenerate видит только таблицы моделей.
@@ -121,6 +121,19 @@ python -m app.migrate        # = alembic upgrade head
   привязанных к инцидентам; галочки корреляции переносятся. В инциденте остаются только ключевые колонки
   (IP, порт, тип атаки, средство) — по ним группируются отчёты и строится список.
 - `0009` — `incidents.correlation_types`: галочки «корреляция по полю» у инцидента.
+- `0010` — атрибуты отчёта (`report_attributes`) вместо колонок `reports_report.country/cve/host/payload`:
+  отчёт гибридный, как инцидент (ключевые колонки + атрибуты). Значения переносятся (несколько CVE —
+  отдельными атрибутами, хост-IP — `ip-dst`). Колонка `methods` удаляется **без переноса** — перед
+  миграцией сделайте бэкап (`pg_dump`), если её содержимое нужно.
+- `0011` — удаляется справочник шаблонов (`reports_pattern`) и `reports_report.pattern_id`, **без переноса**.
+  Форму отчёта теперь заполняет тип угрозы: данные последнего отчёта или инцидента с тем же типом.
+- `0012` — удаляются колонки `reports_report.protocols_ports` и `potential_impact`, **без переноса**.
+- `0013` — «Краткое описание» и «Реагирование» становятся одним атрибутом `comment` («Комментарий»), «Data» —
+  атрибутом `data` (у старых отчётов WAF с хостом — `payload`). Значения переносятся и в атрибуты инцидента
+  отчёта; колонки `short_description`, `data_or_payload`, `response_actions` удаляются.
+- `0014` — удаляются типы атрибутов «Порт», «Тип атаки», «Средство обнаружения» (дублировали колонки
+  инцидента и отчёта), User-Agent, MD5/SHA1/SHA256, email; их строки **удаляются без переноса**. IP источника
+  и назначения остаются атрибутами (корреляция по IP). Тип атаки уходит в MISP тегом события `attack-type:<тип>`.
 
 Когда Django-проект точно не нужен, служебные таблицы можно удалить. Это необратимо — **сначала бэкап** (`pg_dump`).
 Отчёты, пользователи, справочники и логи не затрагиваются:
@@ -140,7 +153,7 @@ python -m app.migrate --drop-django-tables
 | Было | Стало |
 |---|---|
 | Сессии Django, `/user/login/` | JWT в httpOnly cookie: `POST /api/auth/login`, `/logout`, `GET /api/auth/me` |
-| Админка Django для организаций и шаблонов | Страница «Справочники» (`/api/organizations`, `/api/patterns`; изменять может staff) |
+| Админка Django для организаций и шаблонов | Страница «Справочники» (`/api/organizations`; изменять может staff). Шаблоны заменены автозаполнением по типу угрозы |
 | `manage.py createsuperuser` | `python -m app.cli createuser` / `setpassword` |
 | Отправка PDF в cert.gov.kg до выдачи файла | Файл отдаётся сразу, отправка — фоновой задачей |
 | Excel как base64 внутри JSON | `GET /api/analytics/stat-report/xlsx` отдаёт файл; JSON — `/api/analytics/stat-report` |
@@ -170,6 +183,7 @@ python -m app.migrate --drop-django-tables
 | `GET/PUT /api/attribute-types` | типы атрибутов; «коррелировать по умолчанию» для новых атрибутов (изменение — только staff) |
 | `GET /api/reports/same-ip-today?ip=` | отчёты за сегодня с тем же source IP |
 | `GET /api/ip-check/abuseipdb?ip=` | репутация IP в AbuseIPDB (кнопка «Проверить» у source IP); частные IP — 400, без `ABUSEIPDB_API_KEY` — 503 |
+| `POST /api/incidents/{id}/abuseipdb` | проверить IP источника инцидента в AbuseIPDB и сохранить результат атрибутами |
 | `GET /api/analytics/attack-types`, `/risk-assessments`, `/countries`, `/ip-counts` | графики (`start`, `end`, `department`) |
 | `GET /api/analytics/stat-report[/xlsx]` | статистика по сотрудникам / Excel-форма |
 | `GET /api/monthly`, `POST /api/monthly/priorities`, `GET /api/monthly/export` | ежемесячный отчёт |

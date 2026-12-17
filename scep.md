@@ -30,7 +30,7 @@ README.md                  краткая инструкция по запуск
 scep.md                    этот документ
 backend/
   Dockerfile               python:3.13-slim + шрифт DejaVu; при старте: миграции -> uvicorn
-  alembic.ini, alembic/    миграции 0001–0009
+  alembic.ini, alembic/    миграции 0001–0010
   app/
     main.py                приложение FastAPI, подключение роутеров, /api/health
     config.py              Settings (pydantic-settings), URL БД, часовой пояс
@@ -92,8 +92,8 @@ frontend/
 - Всё асинхронное: эндпоинты, `AsyncSession` (asyncpg), внешние запросы (`httpx.AsyncClient`).
 - CPU-тяжёлое (PBKDF2 на 1 млн итераций, PDF, Excel, Word) — в `asyncio.to_thread`.
 - Ленивой загрузки связей нет: `Report.user`, `Report.organization`, `Incident.organization` —
-  `lazy='joined'`; `Incident.tags` — `selectin`; `Report.pattern` — `lazy='raise'`
-  (обращение без явной загрузки — ошибка). Новые связи загружать в запросе репозитория.
+  `lazy='joined'`; `Incident.tags` и `Report.attributes` — `selectin`.
+  Новые связи загружать в запросе репозитория.
 - После `commit` объекты с новыми связями перечитываются `get(id, reload=True)`.
 
 ### 3.3. Время
@@ -142,19 +142,24 @@ frontend/
 |---|---|---|
 | `user_customuser` | `User` | логин, ФИО (`username_ru`, уникально), пароль pbkdf2_sha256, `is_staff`, `is_superuser`, `last_login` |
 | `reports_organization` | `Organization` | `name_en`, `name_ru` (оба уникальны). `name_en` — код ведомства для Excel-формы и cert.gov.kg |
-| `reports_pattern` | `Pattern` | шаблон атаки для автозаполнения формы отчёта |
 | `reports_report` | `Report` | отчёт об атаке (см. ниже) |
+| `report_attributes` | `ReportAttribute` | атрибуты отчёта: страна, CVE, хост, payload, URL, хэши… |
 | `incidents` | `Incident` | инцидент (аналог MISP Event) |
 | `incident_attributes` | `IncidentAttribute` | атрибуты инцидента (аналог MISP Attribute) |
 | `tags`, `incident_tags` | `Tag` | теги вида `namespace:value` в нижнем регистре |
 | `attribute_types` | `AttributeTypeSetting` | изменённое в справочниках «коррелировать по умолчанию» |
 | `db_logger_statuslog` | `StatusLog` | логи приложения |
 
-**Report** — ключевые поля: `detection_date`, `organization_id`, `source_ip`, `destination_ip`,
-`destination_port`, `attack_type`, `detection_tool`, `risk_assessment`; описательные: `country`, `cve`,
-`host`, `short_description`, `methods`, `protocols_ports`, `potential_impact`, `data_or_payload`,
-`payload`, `response_actions`; служебные: `user_id`, `pattern_id`, `incident_id`, `created_date`,
-`auto_send`, `database_gov_sent_at`, `cert_gov_sent_at`.
+**Report** — гибридный, как инцидент. Ключевые поля (колонки, по ним отчёт группируется в инцидент):
+`detection_date`, `organization_id`, `source_ip`, `destination_ip`, `destination_port`, `attack_type`,
+`detection_tool`, `risk_assessment`; служебные: `user_id`, `incident_id`, `created_date`,
+`auto_send`, `database_gov_sent_at`, `cert_gov_sent_at`. Остальные значения — строки `report_attributes`
+(`type`, `value`, `value_normalized`, `comment`; уникальны в пределах отчёта) тех же типов, что атрибуты
+инцидента: страна — `country`, CVE — `vulnerability` (по атрибуту на CVE), хост — `hostname`, payload —
+`payload`, Data — `data`, комментарий (описание атаки и реагирование) — `comment`, а также URL, хэши, домены
+и т.д. Все атрибуты необязательны: отчёт можно собрать из любого инцидента (ключевые поля + его атрибуты).
+`data` и `comment` в MISP не отправляются (`MISP_EXCLUDED_TYPES`). Корреляции и флагов IDS у атрибутов отчёта нет — они у атрибутов
+инцидента. Поля `methods` больше нет.
 
 **Incident** — `uuid`, `organization_id`, `title`, `status` (`new`/`in_progress`/`resolved`/`false_positive`),
 `severity`, ключевые поля первого отчёта (`source_ip`, `destination_ip`, `destination_port`,
@@ -170,21 +175,23 @@ frontend/
 
 - Критичность (порядок важен, от высокой): `Критическая`, `Высокая`, `Средняя`, `Низкая` (по умолчанию).
 - Средства обнаружения: `WAF`, `IPS`, `EDR`, `SIEM`, `Other` («Другое»).
-- Типы атрибутов `ATTRIBUTE_TYPES`: `ip-src`, `ip-dst`, `port`, `vulnerability` (CVE), `hostname`, `domain`,
-  `url`, `payload`, `user-agent`, `md5`, `sha1`, `sha256`, `filename`, `email-src`, `attack-type`,
-  `detection-tool`, `country`, `text`. Для каждого: подпись, MISP-тип и категория, способ проверки (`kind`),
-  группа корреляции (`ip-src`/`ip-dst` → `ip`, `hostname`/`domain` → `host`, хэши → `hash`),
+- Типы атрибутов `ATTRIBUTE_TYPES`: `ip-src`, `ip-dst`, `vulnerability` (CVE), `hostname`, `domain`, `url`,
+  `payload`, `data`, `filename`, `country`, `comment`, `text`. IP источника и назначения создаются и из
+  ключевых колонок (по ним корреляция); порт, тип атаки и средство обнаружения — только колонки (миграция
+  0014; там же удалены User-Agent, хэши, email). Для каждого: подпись, MISP-тип и категория, способ проверки
+  (`kind`), группа корреляции (`ip-src`/`ip-dst` → `ip`, `hostname`/`domain` → `host`),
   флаги `correlate` и `to_ids` по умолчанию. Новый тип добавляется только в коде (нужен `kind`).
 
 ## 6. Бизнес-логика
 
 ### 6.1. Нормализация (`app/normalize.py`)
 
-Применяется и при сохранении отчёта (валидаторы схем), и к значениям атрибутов — иначе корреляция
-не сработает.
+Применяется и к ключевым полям (валидаторы схем), и к значениям атрибутов отчёта и инцидента — иначе
+корреляция не сработает.
 
 - IP — каноническая запись; `::ffff:1.2.3.4` → `1.2.3.4`.
-- CVE — `cve 2021 41773; CVE_2021_42013` → `CVE-2021-41773, CVE-2021-42013`.
+- CVE — одна на атрибут, `cve 2021 41773` → `CVE-2021-41773`. В атрибуте отчёта можно ввести несколько
+  (`cve 2021 41773; CVE_2021_42013`) — они сохраняются отдельными атрибутами.
 - Хост — нижний регистр, без схемы, пути, порта и завершающей точки; IP — канонически.
   Хост, оказавшийся IP, становится атрибутом `ip-dst`.
 - Порт — `443`, `443/tcp`, `TCP/443`, `tcp:443` → `443`; диапазон 0–65535.
@@ -194,7 +201,8 @@ frontend/
 
 1. Проверяется организация; если указан `incident_id` — инцидент должен существовать и принадлежать
    той же организации.
-2. Шаблон: по `pattern_id`, по точному `pattern_name` или новый шаблон из полей отчёта.
+2. Атрибуты (`attributes: [{type, value, comment}]`) нормализуются до записи в БД; повторы и значения,
+   совпадающие с ключевыми полями, отбрасываются. Ошибка — 422 с `loc = ['body', 'attributes', i, 'value']`.
 3. Привязка к инциденту (`services/incidents.attach_report`):
    - явный `incident_id`, иначе открытый инцидент той же организации с теми же `source_ip`,
      `destination_ip`, `destination_port`, `attack_type`, чей период `[first_seen, last_seen]`
@@ -203,18 +211,19 @@ frontend/
    - иначе создаётся новый инцидент с заголовком `Тип атаки: источник → назначение:порт`;
    - у инцидента обновляются `first_seen`/`last_seen`, `reports_count`, `severity` (наивысшая), порт;
      добавляются теги;
-   - значения отчёта (IP, порт, тип атаки, средство, каждая CVE, хост, страна, payload) становятся
-     атрибутами без повторов.
-4. Всё сохраняется одной транзакцией.
-5. Ищутся корреляции; если `auto_send=true` — IP и CVE отправляются в «Базу киберугроз».
-6. Ответ: `{report, incident, incident_created, correlations, notices}`.
+   - IP отчёта и его атрибуты (с комментариями) становятся атрибутами инцидента без повторов; порт, тип
+     атаки и средство остаются только колонками. У отчёта остаётся своя копия: второй отчёт с той же страной
+     хранит её у себя, хотя в инциденте она одна.
+5. Всё сохраняется одной транзакцией.
+6. Ищутся корреляции; если `auto_send=true` — IP и CVE отправляются в «Базу киберугроз».
+7. Ответ: `{report, incident, incident_created, correlations, notices}`.
 
 `auto_send=false` — отчёт, добавленный из карточки инцидента: во внешние сервисы уходит только кнопками.
 
 ### 6.3. Инцидент напрямую (`POST /api/incidents`)
 
 Ключевые поля, критичность, название, теги и список атрибутов. Атрибуты проверяются до записи
-(ошибка — с `loc` конкретной строки). Ключевые поля тоже становятся атрибутами. Отчёт не создаётся,
+(ошибка — с `loc` конкретной строки). IP из ключевых полей тоже становятся атрибутами. Отчёт не создаётся,
 ничего не отправляется.
 
 ### 6.4. Корреляция
@@ -235,9 +244,11 @@ frontend/
 Пустой URL выключает интеграцию (при ручной отправке — ошибка «не настроена»).
 
 **«Единая база киберугроз»** (`services/database_gov.py`): JWT через `POST /api/token/pair`, затем
-- `POST /api/cti/black-list-ip` — `{ip_source, country_source, attack_date}`; нужна страна;
-- `POST /api/cti/threat-list` — по записи на каждую CVE: `{cve, signature, description, response_measures}`;
-  сигнатура — `payload` или `data_or_payload`; нужны краткое описание и реагирование.
+- `POST /api/cti/black-list-ip` — `{ip_source, country_source, attack_date}`; нужна страна (первый атрибут
+  `country` отчёта);
+- `POST /api/cti/threat-list` — по записи на каждый атрибут `vulnerability`: `{cve, signature, description,
+  response_measures}`; сигнатура — атрибуты `payload` (построчно), если их нет — `data`;
+  `description` и `response_measures` — комментарий отчёта (без комментария запись не создаётся).
 IP и CVE отправляются параллельно. 201 — создано, 200 — обновлено, повтор безопасен.
 Успех пишется в `database_gov_sent_at`.
 
@@ -258,7 +269,18 @@ IP и CVE отправляются параллельно. 201 — создан�
 тип использования, домен, хосты, Tor, белый список, ссылка на abuseipdb.com. Частные и служебные адреса
 (`is_global = false`) в сервис не отправляются — 400. Нет ключа — 503, ошибка сервиса (401, 429 — лимит) — 502.
 На фронтенде — панель `AbuseIpPanel`: кнопка «Подставить страну» заполняет поле «Страна» отчёта
-(в форме инцидента — атрибут «Страна»). Результат ничего не сохраняет в БД.
+(в форме инцидента — атрибут «Страна»). После каждой успешной проверки результат
+автоматически добавляется в атрибуты формы (ответ содержит `attributes`, их собирает
+`services/abuseipdb.attributes`; в форме — `withAbuseAttributes`): `abuse-score` (0–100, в комментарии — Tor / белый список),
+`abuse-reports` (жалобы, источники, период; в комментарии — последняя жалоба), `country` (если страны ещё нет),
+`isp`, `isp-domain` (домен провайдера: MISP-тип `domain`, своя группа корреляции — не сравнивается
+с «Доменом» и «Хостом»), `usage-type`, `hostname` на каждый хост, `link` (страница abuseipdb.com).
+Комментарий атрибутов начинается с «AbuseIPDB» — повторная проверка заменяет их, а не дублирует; лишние строки
+можно удалить до сохранения. Новые типы — категория MISP External analysis, по умолчанию не коррелируют.
+`GET /ip-check/abuseipdb` ничего не сохраняет в БД: атрибуты сохраняются вместе с отчётом/инцидентом.
+На странице инцидента кнопка «Проверить в AbuseIPDB» (карточка атрибутов) вызывает
+`POST /api/incidents/{id}/abuseipdb`: проверяет IP источника и сразу сохраняет атрибуты инцидента по тем же правилам
+(прежние атрибуты из проверки заменяются, страна — только если её нет, совпадения не дублируются).
 
 Внешние сервисы не следуют за редиректами POST: при 3xx выводится подсказка исправить URL
 (часто `http://` вместо `https://`).
@@ -279,6 +301,8 @@ IP и CVE отправляются параллельно. 201 — создан�
 `GET /api/analytics/attack-types | risk-assessments | countries | ip-counts` с `start`, `end` (ISO;
 дата без времени в `end` — конец дня; без дат — сегодня) и `department` (id организации).
 Ответ графиков: `{labels, data, total}` — количества; топ-10, остальное — «Прочие». Проценты считает фронтенд.
+Страна берётся из атрибутов `country` отчёта: отчёт без страны — значение `null`, отчёт с несколькими
+странами учитывается у каждой.
 
 ## 7. API
 
@@ -294,11 +318,13 @@ IP и CVE отправляются параллельно. 201 — создан�
 | `POST /events/user-create` | `X-Api-Token` | создание пользователя внешним сервисом |
 | `GET /meta` | все | пояс, критичности, средства обнаружения, статусы инцидентов |
 | `GET/POST /organizations`, `PUT/DELETE /organizations/{id}` | чтение — вход, запись — staff | организации |
-| `GET/POST /patterns`, `PUT/DELETE /patterns/{id}` | чтение — вход, запись — staff | шаблоны |
 | `GET /reports?start&end&page` | вход | список (по 20, свежие сверху) |
 | `POST /reports` | вход | создание отчёта |
 | `GET /reports/same-ip-today?ip=` | вход | отчёты за сегодня с тем же IP |
-| `GET /ip-check/abuseipdb?ip=` | вход | репутация IP в AbuseIPDB |
+| `GET /reports/attack-types` | вход | типы угроз из отчётов и инцидентов, недавние первыми (подсказки формы) |
+| `GET /reports/prefill?attack_type=` | вход | последний отчёт или инцидент (созданный напрямую) с этим типом угрозы: тексты, средство, критичность, атрибуты из `PREFILL_ATTRIBUTE_TYPES`, теги; `null` — нет |
+| `GET /ip-check/abuseipdb?ip=` | вход | репутация IP в AbuseIPDB (+ результат атрибутами) |
+| `POST /incidents/{id}/abuseipdb` | вход | проверить IP источника инцидента и сохранить результат атрибутами |
 | `GET /reports/{id}` | вход | карточка |
 | `GET /reports/{id}/pdf` | вход | PDF (+ фоновая отправка в cert.gov.kg) |
 | `POST /reports/{id}/send/database-gov`, `/send/cert-gov` | вход | ручная отправка |
@@ -354,6 +380,7 @@ IP и CVE отправляются параллельно. 201 — создан�
 | 0007 | `reports_report.payload` |
 | 0008 | `incident_attributes`, `attribute_types` вместо observables; перенос данных из отчётов |
 | 0009 | `incidents.correlation_types` |
+| 0010 | `report_attributes` вместо `reports_report.country/cve/host/payload` (с переносом); `methods` удалён |
 
 Новая миграция: `alembic revision --autogenerate -m "..."` (видит только таблицы моделей).
 Удаление служебных таблиц Django (необратимо, сначала `pg_dump`): `python -m app.migrate --drop-django-tables`.
@@ -365,12 +392,12 @@ IP и CVE отправляются параллельно. 201 — создан�
 | Путь | Назначение |
 |---|---|
 | `/login` | вход |
-| `/` | новый отчёт (`ReportForm`): шаблоны, проверка IP (`SameIpPanel`, `SimilarIncidentsPanel`, AbuseIPDB — `AbuseIpPanel`), теги, последний отчёт |
+| `/` | новый отчёт (`ReportForm`): тип угрозы с автозаполнением по прошлому отчёту/инциденту (`AttackTypeField`, он же в `IncidentForm`), проверка IP (`SameIpPanel`, `SimilarIncidentsPanel`, AbuseIPDB — `AbuseIpPanel`), теги, последний отчёт |
 | `/reports`, `/reports/[id]` | список по периоду, карточка, PDF, кнопки отправки (`SendActions`) |
-| `/incidents`, `/incidents/new`, `/incidents/[id]`, `/incidents/[id]/report` | список с фильтрами, создание, карточка (атрибуты, корреляции, MISP), отчёт к инциденту (`auto_send=false`) |
+| `/incidents`, `/incidents/new`, `/incidents/[id]`, `/incidents/[id]/report` | список с фильтрами, создание (`IncidentForm`), карточка (атрибуты, корреляции, MISP), отчёт к инциденту (`auto_send=false`, поля и атрибуты — из инцидента) |
 | `/analytics` | графики (`BarChartCard`) и статистика сотрудников (`StatReportTable`), выгрузка Excel |
 | `/monthly` | ежемесячный отчёт, смена критичности, выгрузка Word |
-| `/directories` | организации, шаблоны, типы атрибутов (изменение — staff) |
+| `/directories` | организации, типы атрибутов (изменение — staff) |
 
 `AppProvider` хранит пользователя и `meta`; `lib/api.ts` — `apiGet/apiSend`, `ApiError` с `fieldErrors`
 и `validation` (разбор 422), подписи полей `FIELD_LABELS`.

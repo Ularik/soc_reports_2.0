@@ -4,9 +4,21 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ApiError, FIELD_LABELS, apiGet, apiSend } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import type { AttributeType, IncidentAttributes, IncidentShort, Notice, Organization } from '@/lib/types';
+import type { IncidentAttributes, IncidentShort, Notice, Organization, ReportPrefill } from '@/lib/types';
 import AbuseIpPanel, { type AbuseIpRequest } from './AbuseIpPanel';
 import { useApp } from './AppProvider';
+import AttackTypeField from './AttackTypeField';
+import AttributeRows, {
+  type AttributeRow,
+  attributeValue,
+  attributesPayload,
+  filledAttributeRows,
+  newAttributeRow,
+  withAttributeErrors,
+  withAbuseAttributes,
+  withAttributeValue,
+  withAttributes,
+} from './AttributeRows';
 import Field from './Field';
 import SimilarIncidentsPanel from './SimilarIncidentsPanel';
 import TagInput from './TagInput';
@@ -24,7 +36,6 @@ const EMPTY = {
 };
 type FormState = typeof EMPTY;
 type FieldName = keyof FormState;
-type AttributeRow = { key: number; type: string; value: string; comment: string; error?: string };
 
 const REQUIRED: FieldName[] = ['organization_id', 'detection_date', 'source_ip', 'destination_ip', 'detection_tool'];
 
@@ -33,13 +44,12 @@ interface IncidentCreated extends IncidentAttributes {
   notices: Notice[];
 }
 
-let rowKey = 0;
-const newRow = (type = ''): AttributeRow => ({ key: ++rowKey, type, value: '', comment: '' });
-
 /**
  * Новый инцидент напрямую: только ключевые поля (по ним группируются отчёты и строится список),
  * всё остальное — атрибутами (CVE, хост, страна, payload, URL, хэши…). Отчёт не создаётся и ничего
  * не отправляется: отчёт добавляется из карточки инцидента, отправка — кнопками.
+ * Тип атаки из подсказок заполняет форму данными последнего отчёта или инцидента с этим типом
+ * (средство, критичность, комментарий, Data, CVE/payload/URL…, теги) — как в форме отчёта.
  */
 export default function IncidentForm() {
   const router = useRouter();
@@ -47,9 +57,8 @@ export default function IncidentForm() {
   const [form, setForm] = useState<FormState>(EMPTY);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [tags, setTags] = useState<string[]>([]);
-  const [rows, setRows] = useState<AttributeRow[]>([newRow('vulnerability')]);
+  const [rows, setRows] = useState<AttributeRow[]>(() => [newAttributeRow('vulnerability')]);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [types, setTypes] = useState<AttributeType[]>([]);
   const [saving, setSaving] = useState(false);
   const [abuseCheck, setAbuseCheck] = useState<AbuseIpRequest | null>(null);
 
@@ -64,19 +73,8 @@ export default function IncidentForm() {
     setAbuseCheck((prev) => ({ ip, n: (prev?.n ?? 0) + 1 }));
   }
 
-  // страна из AbuseIPDB — атрибутом «Страна» (в инциденте нет отдельного поля страны)
-  function addCountryAttribute(code: string) {
-    setRows((list) => {
-      const empty = list.find((r) => r.type === 'country' && !r.value.trim());
-      if (empty) return list.map((r) => (r.key === empty.key ? { ...r, value: code } : r));
-      return [...list, { ...newRow('country'), value: code }];
-    });
-  }
-  const countryInRows = rows.find((r) => r.type === 'country' && r.value.trim())?.value ?? '';
-
   useEffect(() => {
     apiGet<Organization[]>('/organizations').then(setOrganizations).catch(() => undefined);
-    apiGet<AttributeType[]>('/attribute-types').then(setTypes).catch(() => undefined);
   }, []);
 
   function set(name: FieldName, value: string) {
@@ -84,8 +82,12 @@ export default function IncidentForm() {
     if (errors[name]) setErrors((e) => ({ ...e, [name]: '' }));
   }
 
-  const setRow = (key: number, changes: Partial<AttributeRow>) =>
-    setRows((list) => list.map((r) => (r.key === key ? { ...r, ...changes, error: undefined } : r)));
+  // данные прошлого отчёта/инцидента с тем же типом атаки: средство, критичность, атрибуты, теги
+  function applyPrefill(p: ReportPrefill) {
+    setForm((f) => ({ ...f, detection_tool: p.detection_tool || f.detection_tool, severity: p.risk_assessment }));
+    setRows((list) => withAttributes(list, p.attributes));
+    setTags((list) => [...list, ...p.tags.filter((t) => !list.includes(t))]);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -97,7 +99,7 @@ export default function IncidentForm() {
       return;
     }
     // пустые строки атрибутов не отправляем
-    const filled = rows.filter((r) => r.type && r.value.trim());
+    const filled = filledAttributeRows(rows);
     setSaving(true);
     try {
       const result = await apiSend<IncidentCreated>('POST', '/incidents', {
@@ -105,22 +107,15 @@ export default function IncidentForm() {
         organization_id: Number(form.organization_id),
         destination_port: form.destination_port.trim() || null,
         tags,
-        attributes: filled.map(({ type, value, comment }) => ({ type, value, comment })),
+        attributes: attributesPayload(filled),
       });
       notify(result.notices);
       router.push(`/incidents/${result.incident.id}`);
     } catch (err) {
       if (err instanceof ApiError) {
         const fieldErrors = { ...err.fieldErrors };
-        // ошибка значения атрибута — у своей строки: loc = ['body', 'attributes', индекс, 'value']
-        const rowErrors = new Map<number, string>();
-        for (const { loc, message } of err.validation) {
-          if (loc[1] === 'attributes' && typeof loc[2] === 'number') {
-            rowErrors.set(filled[loc[2]]?.key, message);
-            delete fieldErrors.value;
-          }
-        }
-        setRows((list) => list.map((r) => ({ ...r, error: rowErrors.get(r.key) })));
+        // ошибка значения атрибута — у своей строки
+        setRows((list) => withAttributeErrors(list, filled, err, fieldErrors));
         setErrors(fieldErrors);
         notify({ level: 'error', text: `Не удалось создать инцидент. ${err.message}` });
       } else {
@@ -142,7 +137,8 @@ export default function IncidentForm() {
           <h2>Создание инцидента</h2>
         </div>
         <p className="hint form-note">
-          Только ключевые поля инцидента — остальное (CVE, хост, страна, payload, URL, хэши…) добавьте атрибутами.
+          Только ключевые поля инцидента — остальное (комментарий, CVE, хост, страна, payload, URL, хэши…) добавьте
+          атрибутами.
           Отчёт можно добавить позже из карточки инцидента; во внешние сервисы автоматически ничего не отправляется.
         </p>
         <form className="card-body form-grid" onSubmit={submit} noValidate>
@@ -186,9 +182,8 @@ export default function IncidentForm() {
             {input('destination_port', { inputMode: 'numeric', maxLength: 12, placeholder: '0–65535' })}
           </Field>
 
-          <Field label="Тип атаки" htmlFor="attack_type" error={errors.attack_type}>
-            {input('attack_type', { maxLength: 100 })}
-          </Field>
+          <AttackTypeField label="Тип атаки" value={form.attack_type} error={errors.attack_type}
+                           onChange={(value) => set('attack_type', value)} onPrefill={applyPrefill} />
 
           <Field label="Средство обнаружения" htmlFor="detection_tool" error={errors.detection_tool} required>
             <select id="detection_tool" className="input" value={form.detection_tool}
@@ -218,37 +213,8 @@ export default function IncidentForm() {
             <TagInput id="tags" value={tags} onChange={setTags} />
           </Field>
 
-          <div className="field span-2">
-            <span className="field-label">Атрибуты</span>
-            <div className="attribute-rows">
-              {rows.map((r) => (
-                <div key={r.key} className="attribute-row">
-                  <select className="input" value={r.type} aria-label="Тип атрибута"
-                          onChange={(e) => setRow(r.key, { type: e.target.value })}>
-                    <option value="">— тип —</option>
-                    {types.map((t) => (
-                      <option key={t.name} value={t.name}>{t.label}</option>
-                    ))}
-                  </select>
-                  <div>
-                    <input className="input mono" placeholder="Значение" value={r.value} aria-label="Значение"
-                           onChange={(e) => setRow(r.key, { value: e.target.value })} />
-                    {r.error && <div className="field-error">{r.error}</div>}
-                  </div>
-                  <input className="input" placeholder="Комментарий" value={r.comment} maxLength={1000}
-                         aria-label="Комментарий" onChange={(e) => setRow(r.key, { comment: e.target.value })} />
-                  <button type="button" className="btn btn-danger-link" title="Убрать строку"
-                          onClick={() => setRows((list) => list.filter((x) => x.key !== r.key))}>×</button>
-                </div>
-              ))}
-            </div>
-            <div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setRows((list) => [...list, newRow()])}>
-                + Атрибут
-              </button>
-            </div>
-            <div className="hint">Пустые строки не сохраняются. Ключевые поля станут атрибутами автоматически.</div>
-          </div>
+          <AttributeRows rows={rows} onChange={setRows}
+                         hint="Пустые строки не сохраняются. Ключевые поля станут атрибутами автоматически." />
 
           <div className="span-2 center">
             <button type="submit" className="btn btn-primary btn-wide" disabled={saving}>
@@ -262,8 +228,13 @@ export default function IncidentForm() {
         {abuseCheck && (
           <AbuseIpPanel
             request={abuseCheck}
-            currentCountry={countryInRows}
-            onUseCountry={addCountryAttribute}
+            currentCountry={attributeValue(rows, 'country')}
+            // страна из AbuseIPDB — атрибутом «Страна» (в инциденте нет отдельного поля страны)
+            onUseCountry={(code) => setRows((list) => withAttributeValue(list, 'country', code))}
+            onAddAttributes={(attributes) => {
+              setRows((list) => withAbuseAttributes(list, attributes));
+              notify({ level: 'success', text: 'Результат проверки AbuseIPDB добавлен в атрибуты' });
+            }}
             onClose={() => setAbuseCheck(null)}
           />
         )}

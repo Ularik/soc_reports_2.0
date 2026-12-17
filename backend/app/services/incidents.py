@@ -4,8 +4,9 @@
 1. При создании отчёта ищется открытый инцидент той же организации с теми же source_ip,
    destination_ip, destination_port и attack_type, по времени не дальше INCIDENT_GROUPING_WINDOW_HOURS.
    Нашёлся — отчёт прикрепляется к нему, нет — создаётся новый инцидент. Инцидент можно указать явно.
-2. Значения отчёта (IP, порт, CVE, хост, тип атаки, средство, страна, payload) становятся атрибутами
-   инцидента (incident_attributes); повторы не добавляются. Атрибуты можно добавлять и вручную.
+2. Ключевые поля отчёта (IP, порт, тип атаки, средство) и его атрибуты (report_attributes: страна, CVE,
+   хост, payload, URL…) становятся атрибутами инцидента (incident_attributes); повторы не добавляются.
+   Атрибуты можно добавлять и вручную.
 3. Корреляция — другие инциденты (любых организаций) с атрибутом той же группы и тем же значением;
    у обоих атрибутов корреляция должна быть включена (как disable_correlation в MISP). Значение
    галочки у нового атрибута — галочка поля в инциденте (Incident.correlation_types), а если её нет —
@@ -52,26 +53,35 @@ class IncidentValidationError(ValueError):
 
 
 def key_attributes(item) -> list[tuple[str, str]]:
-    """Атрибуты из ключевых полей инцидента или отчёта."""
-    return [
-        ('ip-src', item.source_ip),
-        ('ip-dst', item.destination_ip),
-        ('port', '' if item.destination_port is None else str(item.destination_port)),
-        ('attack-type', item.attack_type),
-        ('detection-tool', item.detection_tool),
-    ]
+    """Атрибуты из ключевых полей инцидента или отчёта: IP источника и назначения (по ним корреляция).
+    Порт, тип атаки и средство обнаружения — только колонки (миграция 0014)."""
+    return [('ip-src', item.source_ip), ('ip-dst', item.destination_ip)]
 
 
-def report_attributes(report: Report) -> list[tuple[str, str]]:
-    """[(тип, значение)] атрибутов, которые даёт отчёт. Пустые значения пропускаются."""
-    values = [
-        *key_attributes(report),
-        *(('vulnerability', cve) for cve in normalize.cve_ids(report.cve)),
-        ('hostname', report.host),
-        ('country', report.country),
-        ('payload', getattr(report, 'payload', '')),
-    ]
-    return [(type_, value) for type_, value in values if value and str(value).strip()]
+def report_attributes(report: Report) -> list[tuple[str, str, str]]:
+    """[(тип, значение, комментарий)] атрибутов инцидента, которые даёт отчёт: IP и его атрибуты."""
+    values = [(type_, value, '') for type_, value in key_attributes(report)]
+    values += [(a.type, a.value, a.comment) for a in report.attributes]
+    return [(type_, value, comment) for type_, value, comment in values if value and str(value).strip()]
+
+
+def normalize_attribute(type_: str, value: str) -> tuple[str, str, str]:
+    """(тип, значение для показа, нормализованное). Хост, оказавшийся IP-адресом, становится IP назначения
+    (MISP не примет IP как hostname/domain, а так он коррелирует с другими IP). Бросает InvalidAttribute."""
+    spec = ATTRIBUTE_TYPES.get(type_)
+    if spec is None:
+        raise InvalidAttribute(f'Неизвестный тип атрибута: {type_}')
+    try:
+        shown, normalized = normalize.attribute_value(spec.kind, value)
+    except ValueError as err:
+        raise InvalidAttribute(str(err)) from None
+    if spec.kind == 'host':
+        try:
+            normalize.ip(shown)
+            type_ = 'ip-dst'
+        except ValueError:
+            pass
+    return type_, shown, normalized
 
 
 def build_attribute(
@@ -86,20 +96,8 @@ def build_attribute(
     disable_correlation: bool | None = None,
 ) -> IncidentAttribute:
     """Новый атрибут с нормализованным значением; флаги по умолчанию — из типа. Бросает InvalidAttribute."""
-    spec = ATTRIBUTE_TYPES.get(type_)
-    if spec is None:
-        raise InvalidAttribute(f'Неизвестный тип атрибута: {type_}')
-    try:
-        shown, normalized = normalize.attribute_value(spec.kind, value)
-    except ValueError as err:
-        raise InvalidAttribute(str(err)) from None
-    if spec.kind == 'host':
-        # хост, оказавшийся IP-адресом, — это IP назначения (MISP не примет IP как hostname/domain)
-        try:
-            normalize.ip(shown)
-            type_, spec = 'ip-dst', ATTRIBUTE_TYPES['ip-dst']
-        except ValueError:
-            pass
+    type_, shown, normalized = normalize_attribute(type_, value)
+    spec = ATTRIBUTE_TYPES[type_]
     return IncidentAttribute(
         incident_id=incident_id,
         report_id=report_id,
@@ -209,11 +207,11 @@ async def attach_report(
 
     defaults = incident_defaults(incident, await AttributeTypeRepository(incidents.session).correlate_defaults())
     known = set() if created else await incidents.attribute_keys(incident.id)
-    for type_, value in report_attributes(report):
+    for type_, value, comment in report_attributes(report):
         try:
-            attribute = build_attribute(incident.id, type_, value, defaults, report_id=report.id)
+            attribute = build_attribute(incident.id, type_, value, defaults, report_id=report.id, comment=comment)
         except InvalidAttribute:
-            continue  # значение отчёта уже проверено схемой; на всякий случай не роняем сохранение
+            continue  # значения отчёта уже проверены при создании; на всякий случай не роняем сохранение
         key = (attribute.type, attribute.value_normalized)
         if key not in known:
             known.add(key)
@@ -242,6 +240,7 @@ async def create_incident(
                 to_ids=item.to_ids, disable_correlation=item.disable_correlation))
         except InvalidAttribute as err:
             raise IncidentValidationError(('body', 'attributes', i, 'value'), str(err)) from None
+
     attributes = [build_attribute(0, type_, value, defaults) for type_, value in key_attributes(data) if value] \
         + attributes
 
@@ -323,8 +322,7 @@ async def similar_by_ip(
     """Инциденты (любых организаций), где IP встречается как источник или назначение; свежие первыми."""
     roles: dict[int, list[str]] = {}
     for incident_id, type_ in await incidents.with_ip(ip, exclude_id):
-        roles.setdefault(incident_id, [])
-        if _label(type_) not in roles[incident_id]:
+        if _label(type_) not in roles.setdefault(incident_id, []):
             roles[incident_id].append(_label(type_))
     found = await incidents.get_many(roles)
     ordered = sorted(found.values(), key=lambda i: (_comparable(i.last_seen), i.id), reverse=True)[:limit]

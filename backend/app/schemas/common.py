@@ -70,10 +70,7 @@ DetectionDate = Annotated[datetime, BeforeValidator(parse_detection_date)]
 IP = Annotated[str, BeforeValidator(parse_ip)]
 Text = Annotated[str, BeforeValidator(strip_or_empty)]
 
-# ключевые поля отчёта: значения автоматически приводятся к единому виду (см. app/normalize.py)
-Cve = Annotated[str, BeforeValidator(_text_normalizer(normalize.cve))]
-Host = Annotated[str, BeforeValidator(_text_normalizer(normalize.host))]
-Country = Annotated[str, BeforeValidator(_text_normalizer(normalize.country))]
+# ключевые поля отчёта и инцидента: значения автоматически приводятся к единому виду (см. app/normalize.py)
 OneLine = Annotated[str, BeforeValidator(_text_normalizer(normalize.collapse_spaces))]
 Port = Annotated[int | None, BeforeValidator(normalize.port)]
 TagName = Annotated[str, BeforeValidator(_text_normalizer(normalize.tag)), Field(min_length=1, max_length=100)]

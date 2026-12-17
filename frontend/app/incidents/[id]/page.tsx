@@ -231,7 +231,7 @@ export default function IncidentDetailPage() {
             </dl>
           </div>
 
-          <IncidentAttributesCard incidentId={incident.id} attributes={incident.attributes}
+          <IncidentAttributesCard incidentId={incident.id} sourceIp={incident.source_ip} attributes={incident.attributes}
                                   types={attributeTypes} onChange={attributesChanged} />
 
           <section className="card">
@@ -253,7 +253,7 @@ export default function IncidentDetailPage() {
                     <th>Назначение</th>
                     <th>Средство</th>
                     <th>Критичность</th>
-                    <th>Описание</th>
+                    <th>Комментарий</th>
                     <th>Отправка</th>
                   </tr>
                 </thead>
@@ -266,7 +266,7 @@ export default function IncidentDetailPage() {
                       <td className="mono">{ipPort(r.destination_ip, r.destination_port)}</td>
                       <td>{r.detection_tool}</td>
                       <td><span className={RISK_BADGE[r.risk_assessment]}>{r.risk_assessment}</span></td>
-                      <td><div className="clamp">{r.short_description}</div></td>
+                      <td><div className="clamp">{r.comment}</div></td>
                       <td><SendActions report={r} onSent={reportSent} compact /></td>
                     </tr>
                   ))}

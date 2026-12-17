@@ -1,38 +1,45 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ApiError, FIELD_LABELS, apiGet, apiSend, downloadFile } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import type { Incident, Organization, Pattern, ReportCreated } from '@/lib/types';
+import type { IncidentDetail, Organization, ReportCreated, ReportPrefill } from '@/lib/types';
 import AbuseIpPanel, { type AbuseIpRequest } from './AbuseIpPanel';
 import { useApp } from './AppProvider';
+import AttackTypeField from './AttackTypeField';
+import AttributeRows, {
+  type AttributeRow,
+  attributeValue,
+  attributesPayload,
+  filledAttributeRows,
+  newAttributeRow,
+  withAttributeErrors,
+  withAbuseAttributes,
+  withAttributeValue,
+  withAttributes,
+} from './AttributeRows';
 import Field from './Field';
 import LastReportPanel from './LastReportPanel';
 import SameIpPanel from './SameIpPanel';
 import TagInput from './TagInput';
 
+// ключевые поля отчёта; комментарий, Data, страна, CVE, хост, payload, URL, хэши… — атрибутами (как у инцидента)
 const EMPTY = {
   detection_date: '',
-  country: '',
   organization_id: '',
-  pattern: '',
   attack_type: '',
   source_ip: '',
   destination_ip: '',
   destination_port: '',
   detection_tool: '',
-  cve: '',
-  host: '',
-  short_description: '',
-  methods: '',
-  protocols_ports: '',
-  potential_impact: '',
   risk_assessment: 'Низкая',
-  data_or_payload: '',
-  payload: '',
-  response_actions: '',
 };
+
+// страна нужна базе киберугроз (IP без страны не отправляется), CVE и комментарий — базе сигнатур
+const initialRows = (): AttributeRow[] => [
+  newAttributeRow('country'), newAttributeRow('vulnerability'), newAttributeRow('comment'),
+];
 
 type FormState = typeof EMPTY;
 type FieldName = keyof FormState;
@@ -44,7 +51,6 @@ const REQUIRED_FIELDS: FieldName[] = [
   'source_ip',
   'destination_ip',
   'detection_tool',
-  'short_description',
 ];
 
 function validateRequired(form: FormState): Record<string, string> {
@@ -55,10 +61,11 @@ function validateRequired(form: FormState): Record<string, string> {
   return errors;
 }
 
-/** Ключевые поля инцидента -> начальные значения формы отчёта к нему. */
-function fromIncident(incident: Incident): FormState {
+/** Ключевые поля инцидента -> начальные значения формы отчёта к нему (дата — последняя активность инцидента). */
+function fromIncident(incident: IncidentDetail, timeZone: string): FormState {
   return {
     ...EMPTY,
+    detection_date: formatDateTime(incident.last_seen, timeZone),
     organization_id: incident.organization ? String(incident.organization.id) : '',
     source_ip: incident.source_ip,
     destination_ip: incident.destination_ip,
@@ -69,19 +76,31 @@ function fromIncident(incident: Incident): FormState {
   };
 }
 
+/** Атрибуты инцидента -> строки формы (комментарий, Data, CVE, страна, payload, IP других отчётов…).
+ *  Собственные IP инцидента уже в ключевых полях формы — строками не дублируются. */
+function incidentRows(incident: IncidentDetail): AttributeRow[] {
+  const isKeyIp = (type: string, value: string) =>
+    (type === 'ip-src' && value === incident.source_ip) || (type === 'ip-dst' && value === incident.destination_ip);
+  return withAttributes(initialRows(), incident.attributes.filter((a) => !isKeyIp(a.type, a.value)));
+}
+
 /**
+ * Отчёт гибридный, как инцидент: ключевые поля (по ним он группируется в инцидент) и атрибуты.
+ * Обязательны только ключевые поля, всё остальное — необязательные атрибуты (комментарий, Data, CVE…).
+ * Тип угрозы необязателен; выбранный из подсказок, он заполняет форму данными последнего отчёта или инцидента
+ *   с тем же типом (средство, критичность, комментарий, Data, CVE/payload/URL…, теги) — вместо шаблонов.
  * Без incident — новый отчёт: попадает в подходящий инцидент, сразу отправляется в базу киберугроз,
  *   скачивается PDF (и отправляется в CERT).
- * С incident — отчёт к этому инциденту (из его карточки): ключевые поля заполнены, Data и Payload раздельно,
- *   ничего не отправляется и не скачивается — отправка кнопками на странице инцидента.
+ * С incident — отчёт к этому инциденту (из его карточки): ключевые поля, дата и атрибуты берутся из инцидента,
+ *   так что отчёт можно сохранить сразу; ничего не отправляется и не скачивается — отправка кнопками
+ *   на странице инцидента.
  */
-export default function ReportForm({ incident }: { incident?: Incident }) {
-  const isIncident = Boolean(incident);
+export default function ReportForm({ incident }: { incident?: IncidentDetail }) {
   const router = useRouter();
   const { meta, user, notify } = useApp();
-  const [form, setForm] = useState<FormState>(() => (incident ? fromIncident(incident) : EMPTY));
+  const [form, setForm] = useState<FormState>(() => (incident ? fromIncident(incident, meta.time_zone) : EMPTY));
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [patterns, setPatterns] = useState<Pattern[]>([]);
+  const [rows, setRows] = useState<AttributeRow[]>(() => (incident ? incidentRows(incident) : initialRows()));
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -102,58 +121,25 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
 
   useEffect(() => {
     apiGet<Organization[]>('/organizations').then(setOrganizations).catch(() => undefined);
-    loadPatterns();
   }, []);
-
-  function loadPatterns() {
-    apiGet<Pattern[]>('/patterns').then(setPatterns).catch(() => undefined);
-  }
-
-  const patternByName = useMemo(() => new Map(patterns.map((p) => [p.name, p])), [patterns]);
-  const selectedPattern = patternByName.get(form.pattern.trim());
 
   function set(name: FieldName, value: string) {
     setForm((f) => ({ ...f, [name]: value }));
     if (errors[name]) setErrors((e) => ({ ...e, [name]: '' }));
   }
 
-  // выбор шаблона заполняет поля атаки
-  function changePattern(value: string) {
-    const pattern = patternByName.get(value.trim());
-    setForm((f) =>
-      pattern
-        ? {
-            ...f,
-            pattern: value,
-            country: pattern.country || f.country,
-            short_description: pattern.description || '',
-            attack_type: pattern.attack_type || '',
-            methods: pattern.methods || '',
-            protocols_ports: pattern.protocols_ports || '',
-            detection_tool: pattern.detection_tool?.trim() || '',
-            risk_assessment: pattern.risk_assessment || 'Низкая',
-            potential_impact: pattern.potential_impact || '',
-            data_or_payload: pattern.data_or_payload || '',
-            response_actions: pattern.response_actions || '',
-          }
-        : { ...f, pattern: value },
-    );
-  }
-
-  // «Реагирование»: автонумерация строк
-  function responseFocus() {
-    if (!form.response_actions.trim()) set('response_actions', '1) ');
-  }
-
-  function responseKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== 'Enter' || e.shiftKey) return;
-    e.preventDefault();
-    const textarea = e.currentTarget;
-    const value = `${form.response_actions}\n${form.response_actions.split('\n').length + 1}) `;
-    set('response_actions', value);
-    requestAnimationFrame(() => {
-      textarea.selectionStart = textarea.selectionEnd = value.length;
+  // Подставляет данные прошлого отчёта/инцидента; в отчёте к инциденту средство и критичность остаются от инцидента.
+  function applyPrefill(p: ReportPrefill) {
+    setForm((f) => {
+      const next = { ...f };
+      if (!incident) {
+        if (p.detection_tool) next.detection_tool = p.detection_tool;
+        next.risk_assessment = p.risk_assessment;
+      }
+      return next;
     });
+    setRows((list) => withAttributes(list, p.attributes));
+    setTags((list) => [...list, ...p.tags.filter((t) => !list.includes(t))]);
   }
 
   async function submit(e: React.FormEvent) {
@@ -169,18 +155,15 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
       document.getElementById(missing[0])?.focus();
       return;
     }
+    // пустые строки атрибутов не отправляем
+    const filled = filledAttributeRows(rows);
     setSaving(true);
     const what = 'отчет';
-    const patternName = form.pattern.trim();
-    const { pattern: _pattern, organization_id, ...rest } = form;
+    const { organization_id, ...rest } = form;
     const body = {
       ...rest,
       organization_id: Number(organization_id),
-      pattern_id: selectedPattern ? selectedPattern.id : null,
-      pattern_name: selectedPattern ? '' : patternName,
-      // поле скрыто для выбранного средства обнаружения — не отправляем
-      cve: showHost ? '' : form.cve,
-      host: showHost ? form.host : '',
+      attributes: attributesPayload(filled),
       destination_port: form.destination_port.trim() || null,
       tags,
       ...(incident ? { incident_id: incident.id, auto_send: false } : {}),
@@ -197,17 +180,18 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
       downloadFile(`/reports/${result.report.id}/pdf`);
       setLastResult(result);
       setForm(EMPTY);
+      setRows(initialRows());
       setTags([]);
       setErrors({});
       setAbuseCheck(null);
+      // заодно перечитываются подсказки типа угрозы
       setSameIpRefresh((n) => n + 1);
-      if (!selectedPattern && patternName) loadPatterns();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       if (err instanceof ApiError) {
         const fieldErrors = { ...err.fieldErrors };
-        const patternError = fieldErrors.pattern_id || fieldErrors.pattern_name;
-        if (patternError) fieldErrors.pattern = patternError;
+        // ошибка значения атрибута — у своей строки
+        setRows((list) => withAttributeErrors(list, filled, err, fieldErrors));
         setErrors(fieldErrors);
         notify({ level: 'error', text: `Не удалось создать ${what}. ${err.message}` });
       } else {
@@ -218,23 +202,10 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
     }
   }
 
-  const showHost = form.detection_tool === 'WAF';
-
   const input = (name: FieldName, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
     <input
       id={name}
       className="input"
-      value={form[name]}
-      onChange={(e) => set(name, e.target.value)}
-      {...props}
-    />
-  );
-
-  const textarea = (name: FieldName, props: React.TextareaHTMLAttributes<HTMLTextAreaElement> = {}) => (
-    <textarea
-      id={name}
-      className="input"
-      rows={2}
       value={form[name]}
       onChange={(e) => set(name, e.target.value)}
       {...props}
@@ -258,27 +229,9 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
             <input id="user" className="input" value={user?.display_name ?? ''} readOnly disabled />
           </Field>
 
-          <Field label="Шаблон" htmlFor="pattern" error={errors.pattern}
-                 hint={form.pattern.trim() && !selectedPattern ? 'Будет создан новый шаблон' : undefined}>
-            <input
-              id="pattern"
-              className="input"
-              list="patterns-list"
-              placeholder="Выберите или введите шаблон"
-              autoComplete="off"
-              value={form.pattern}
-              onChange={(e) => changePattern(e.target.value)}
-            />
-            <datalist id="patterns-list">
-              {patterns.map((p) => (
-                <option key={p.id} value={p.name} />
-              ))}
-            </datalist>
-          </Field>
-
-          <Field label="Страна" htmlFor="country" error={errors.country} hint="Код страны, например RU">
-            {input('country', { maxLength: 100 })}
-          </Field>
+          <AttackTypeField label="Тип угрозы" value={form.attack_type} error={errors.attack_type}
+                           onChange={(value) => set('attack_type', value)} onPrefill={applyPrefill}
+                           resetKey={sameIpRefresh} />
 
           <Field label="Дата и время выявления угрозы" htmlFor="detection_date" error={errors.detection_date} required
                  hint={`Часовой пояс: ${meta.time_zone}`}>
@@ -305,10 +258,6 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
             </select>
           </Field>
 
-          <Field label="Тип угрозы" htmlFor="attack_type" error={errors.attack_type}>
-            {input('attack_type', { maxLength: 100 })}
-          </Field>
-
           <Field label="Источник угрозы" htmlFor="source_ip" error={errors.source_ip} required>
             <div className="input-group">
               {input('source_ip', { required: true, placeholder: 'IPv4 или IPv6' })}
@@ -328,16 +277,6 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
             {input('destination_port', { inputMode: 'numeric', maxLength: 12, placeholder: '0–65535' })}
           </Field>
 
-          {showHost ? (
-            <Field label="Host" htmlFor="host" error={errors.host}>
-              {input('host', { maxLength: 50 })}
-            </Field>
-          ) : (
-            <Field label="CVE" htmlFor="cve" error={errors.cve} hint="Несколько — через запятую">
-              {input('cve', { maxLength: 50 })}
-            </Field>
-          )}
-
           <Field label="Средство обнаружения" htmlFor="detection_tool" error={errors.detection_tool} required>
             <select id="detection_tool" className="input" value={form.detection_tool} required
                     onChange={(e) => set('detection_tool', e.target.value)}>
@@ -348,22 +287,6 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
                 </option>
               ))}
             </select>
-          </Field>
-
-          <Field label="Краткое описание" htmlFor="short_description" error={errors.short_description} wide required>
-            {textarea('short_description', { required: true, rows: 3 })}
-          </Field>
-
-          <Field label="Методы атаки" htmlFor="methods" error={errors.methods}>
-            {input('methods', { maxLength: 200 })}
-          </Field>
-
-          <Field label="Протоколы и порты" htmlFor="protocols_ports" error={errors.protocols_ports}>
-            {input('protocols_ports', { maxLength: 200 })}
-          </Field>
-
-          <Field label="Потенциальные последствия" htmlFor="potential_impact" error={errors.potential_impact} wide>
-            {textarea('potential_impact')}
           </Field>
 
           <Field label="Критичность" htmlFor="risk_assessment" error={errors.risk_assessment}>
@@ -385,25 +308,10 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
             }} />
           </Field>
 
-          {isIncident ? (
-            <>
-              <Field label="Data" htmlFor="data_or_payload" error={errors.data_or_payload} wide>
-                {textarea('data_or_payload', { rows: 3, className: 'input mono' })}
-              </Field>
-              <Field label="Payload" htmlFor="payload" error={errors.payload} wide
-                     hint="Уходит в базу киберугроз как сигнатура CVE">
-                {textarea('payload', { rows: 3, className: 'input mono' })}
-              </Field>
-            </>
-          ) : (
-            <Field label={showHost ? 'Payload' : 'Data'} htmlFor="data_or_payload" error={errors.data_or_payload} wide>
-              {textarea('data_or_payload', { rows: 3, className: 'input mono' })}
-            </Field>
-          )}
-
-          <Field label="Реагирование на инцидент" htmlFor="response_actions" error={errors.response_actions} wide>
-            {textarea('response_actions', { rows: 3, onFocus: responseFocus, onKeyDown: responseKeyDown })}
-          </Field>
+          <AttributeRows rows={rows} onChange={setRows}
+                         hint={'Комментарий (описание атаки и реагирование), Data, страна, CVE, хост, payload, URL, хэши… '
+                               + 'Все необязательны. Несколько CVE можно ввести в одну строку через запятую. В базу '
+                               + 'сигнатур уходят CVE с комментарием и payload (или Data). Пустые строки не сохраняются.'} />
 
           <div className="span-2 center">
             <button type="submit" className="btn btn-primary btn-wide" disabled={saving}>
@@ -418,8 +326,12 @@ export default function ReportForm({ incident }: { incident?: Incident }) {
         {abuseCheck && (
           <AbuseIpPanel
             request={abuseCheck}
-            currentCountry={form.country}
-            onUseCountry={(code) => set('country', code)}
+            currentCountry={attributeValue(rows, 'country')}
+            onUseCountry={(code) => setRows((list) => withAttributeValue(list, 'country', code))}
+            onAddAttributes={(attributes) => {
+              setRows((list) => withAbuseAttributes(list, attributes));
+              notify({ level: 'success', text: 'Результат проверки AbuseIPDB добавлен в атрибуты' });
+            }}
             onClose={() => setAbuseCheck(null)}
           />
         )}

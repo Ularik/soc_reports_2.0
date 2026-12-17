@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 from openpyxl import load_workbook
 
-from app.models import Report, User
+from app.models import Report, ReportAttribute, User
 from app.repositories import ReportRepository, UserRepository
 from app.security import hash_password, verify_password
 from app.services.analytics import parse_period, split_top, stats_by_user
-from app.services.database_gov import format_attack_date, split_cves
+from app.services.database_gov import format_attack_date
 from app.services.monthly import build_monthly_docx, build_monthly_rows
 from app.services.pdf import build_report_pdf, report_pdf_filename, report_rows
 from app.services.stat_report import create_stat_report
@@ -16,11 +16,16 @@ from app.services.stat_report import create_stat_report
 DJANGO_HASH = 'pbkdf2_sha256$1000000$AHoRjS69kFNA2W8XSFNWvN$1EiUWrZ8wylCZ7KQj0WMxINxxGIfEZT2iiGtXy92Sqs='
 
 
+def attrs(*pairs):
+    """ReportAttribute из пар (тип, значение) — как после нормализации."""
+    return [ReportAttribute(type=type_, value=value, value_normalized=value.lower()) for type_, value in pairs]
+
+
 def make_report(**kwargs):
     defaults = dict(
         detection_date=datetime(2026, 12, 11, 8, 44, 25, tzinfo=timezone.utc),
         source_ip='10.0.0.1', destination_ip='192.168.1.10', detection_tool='WAF',
-        short_description='desc', risk_assessment='Низкая', attack_type='SQLi',
+        risk_assessment='Низкая', attack_type='SQLi',
     )
     defaults.update(kwargs)
     return Report(**defaults)
@@ -39,8 +44,7 @@ def test_hash_roundtrip():
 
 def test_pdf_with_special_chars_and_empty_fields():
     report = make_report(
-        id=7, short_description='<script>&"\'\nвторая строка', host='example.kg',
-        methods='', potential_impact='', data_or_payload='', response_actions='',
+        id=7, attributes=attrs(('hostname', 'example.kg'), ('comment', '<script>&"\'\nвторая строка')),
         organization=SimpleNamespace(name_en='FIN dept'),
     )
     pdf = build_report_pdf(report)
@@ -48,8 +52,7 @@ def test_pdf_with_special_chars_and_empty_fields():
     assert report_pdf_filename(report) == '7_FIN_dept_10.0.0.1.pdf'
 
 
-def test_split_cves_and_attack_date():
-    assert split_cves('cve-2021-41773, CVE-2021-42013;cve-2021-41773') == ['CVE-2021-41773', 'CVE-2021-42013']
+def test_attack_date():
     assert format_attack_date(datetime(2026, 1, 1, 0, 0, 0, 123, tzinfo=timezone.utc)) == '2026-01-01T06:00:00'
 
 
@@ -125,26 +128,34 @@ def test_database_url_uses_async_drivers():
 
 
 def test_pdf_rows_with_new_fields():
-    report = make_report(detection_tool='SIEM', destination_port=443, country='RU', incident_id=12,
-                         cve='CVE-2021-41773',
-                         data_or_payload='src=10.0.0.1 count=50', payload='GET /cgi-bin/.%2e/etc/passwd',
-                         methods='', protocols_ports='', potential_impact='', response_actions='1) Блок')
+    report = make_report(detection_tool='SIEM', destination_port=443, incident_id=12,
+                         attributes=attrs(('country', 'RU'), ('vulnerability', 'CVE-2021-41773'),
+                                          ('vulnerability', 'CVE-2021-42013'),
+                                          ('payload', 'GET /cgi-bin/.%2e/etc/passwd'),
+                                          ('url', 'http://evil.example/a'), ('url', 'http://evil.example/b'),
+                                          ('data', 'src=10.0.0.1 count=50'), ('comment', 'Описание'),
+                                          ('comment', '1) Блок')))
     rows = {label: value for label, value, _multiline in report_rows(report, ['tlp:amber', 'scan'])}
     assert rows['Инцидент'] == '#12'
     assert rows['Страна'] == 'RU'
     assert rows['Адрес назначения'] == '192.168.1.10:443'
-    assert rows['CVE'] == 'CVE-2021-41773'  # не только у IPS
+    assert rows['CVE'] == 'CVE-2021-41773, CVE-2021-42013'  # не только у IPS
     assert rows['Data'] == 'src=10.0.0.1 count=50'
     assert rows['Payload'] == 'GET /cgi-bin/.%2e/etc/passwd'
     assert rows['Теги'] == 'tlp:amber, scan'
+    # остальные атрибуты — строкой на тип
+    assert rows['URL'] == 'http://evil.example/a\nhttp://evil.example/b'
+    assert rows['Комментарий'] == 'Описание\n\n1) Блок'
+    assert 'Методы атаки' not in rows and 'Краткое описание' not in rows
     assert build_report_pdf(report, ['tlp:amber']).startswith(b'%PDF')
 
 
 def test_pdf_rows_old_report():
-    # старый отчёт WAF: payload в data_or_payload, без порта, инцидента и тегов
-    report = make_report(host='example.kg', data_or_payload="' OR 1=1", destination_ip='2001:db8::1')
+    # отчёт без порта, инцидента, тегов и комментария
+    report = make_report(attributes=attrs(('hostname', 'example.kg'), ('payload', "' OR 1=1")),
+                         destination_ip='2001:db8::1')
     rows = {label: value for label, value, _multiline in report_rows(report)}
-    assert rows['Payload'] == "' OR 1=1" and 'Data' not in rows
+    assert rows['Payload'] == "' OR 1=1" and 'Data' not in rows and rows['Комментарий'] == ''
     assert rows['Адрес назначения'] == '2001:db8::1'
     assert 'Инцидент' not in rows and 'Теги' not in rows
     report.destination_port = 8443
