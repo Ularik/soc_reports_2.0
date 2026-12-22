@@ -18,6 +18,7 @@ import AttributeRows, {
   withAbuseAttributes,
   withAttributeValue,
   withAttributes,
+  withPrefillAttributes,
 } from './AttributeRows';
 import Field from './Field';
 import LastReportPanel from './LastReportPanel';
@@ -139,7 +140,7 @@ export default function ReportForm({ incident }: { incident?: IncidentDetail }) 
       }
       return next;
     });
-    setRows((list) => withAttributes(list, p.attributes));
+    setRows((list) => withPrefillAttributes(list, p.attributes));
     setTags((list) => [...list, ...p.tags.filter((t) => !list.includes(t))]);
   }
 

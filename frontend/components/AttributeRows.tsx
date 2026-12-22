@@ -5,7 +5,15 @@ import { type ApiError, apiGet } from '@/lib/api';
 import type { AttributeType } from '@/lib/types';
 
 /** Строка формы: атрибут отчёта или инцидента (CVE, хост, страна, payload, URL, хэш…). */
-export type AttributeRow = { key: number; type: string; value: string; comment: string; error?: string };
+export type AttributeRow = {
+  key: number;
+  type: string;
+  value: string;
+  comment: string;
+  error?: string;
+  // что подставила подстановка по типу угрозы — пока строка не изменена, следующая подстановка её заменит
+  prefilled?: { type: string; value: string };
+};
 
 // многострочные значения — textarea
 const MULTILINE_TYPES = new Set(['payload', 'data', 'comment']);
@@ -49,6 +57,27 @@ export function withAttributes(
       : [...result, { ...newAttributeRow(a.type, a.value), comment: a.comment }];
   }
   return result;
+}
+
+/**
+ * Атрибуты подстановки по типу угрозы (данные прошлого отчёта/инцидента). Строки прошлой подстановки,
+ * которые пользователь не менял, заменяются, а не копятся рядом с новыми (иначе при повторном выборе типа
+ * получались две Data, два комментария…). Изменённые и введённые вручную строки сохраняются.
+ */
+export function withPrefillAttributes(
+  rows: AttributeRow[],
+  attributes: { type: string; value: string; comment: string }[],
+): AttributeRow[] {
+  const untouched = (r: AttributeRow) => r.prefilled && r.type === r.prefilled.type && r.value === r.prefilled.value;
+  const cleared = rows.map((r) => (untouched(r) ? { ...r, value: '', comment: '', prefilled: undefined } : r));
+  const merged = withAttributes(cleared, attributes);
+  const before = new Map(cleared.map((r) => [r.key, r.value]));
+  // строки, заполненные сейчас, помечаем; лишние пустые строки, оставшиеся от прошлой подстановки, убираем
+  const marked = merged.map((r) => (r.value && before.get(r.key) !== r.value
+    ? { ...r, prefilled: { type: r.type, value: r.value } } : r));
+  const wasPrefilled = new Set(rows.filter(untouched).map((r) => r.key));
+  return marked.filter((r, i) => !(wasPrefilled.has(r.key) && !r.value.trim()
+    && marked.some((o, j) => j !== i && o.type === r.type && (o.value.trim() || j < i))));
 }
 
 /**

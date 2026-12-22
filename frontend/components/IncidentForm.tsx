@@ -17,7 +17,7 @@ import AttributeRows, {
   withAttributeErrors,
   withAbuseAttributes,
   withAttributeValue,
-  withAttributes,
+  withPrefillAttributes,
 } from './AttributeRows';
 import Field from './Field';
 import SimilarIncidentsPanel from './SimilarIncidentsPanel';
@@ -85,7 +85,7 @@ export default function IncidentForm() {
   // данные прошлого отчёта/инцидента с тем же типом атаки: средство, критичность, атрибуты, теги
   function applyPrefill(p: ReportPrefill) {
     setForm((f) => ({ ...f, detection_tool: p.detection_tool || f.detection_tool, severity: p.risk_assessment }));
-    setRows((list) => withAttributes(list, p.attributes));
+    setRows((list) => withPrefillAttributes(list, p.attributes));
     setTags((list) => [...list, ...p.tags.filter((t) => !list.includes(t))]);
   }
 
