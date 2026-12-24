@@ -8,6 +8,8 @@ import { RISK_BADGE, countryName, formatDateTime, ipPort } from '@/lib/format';
 import type { Report } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import SendActions from '@/components/SendActions';
+import IocCard, { iocCandidates } from '@/components/IocCard';
+import ThreatListCard from '@/components/ThreatListCard';
 
 export default function ReportDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -101,6 +103,9 @@ export default function ReportDetailPage() {
           <SendActions report={report} onSent={setReport} />
         </div>
       </div>
+      <ThreatListCard cves={values('vulnerability')} comment={values('comment').join('\n\n')} />
+      <IocCard candidates={iocCandidates(report.source_ip, report.attributes)} risk={report.risk_assessment}
+               comment={report.attack_type ?? ''} firstSeen={report.detection_date} lastSeen={report.detection_date} />
       <div className="card">
         <dl className="details">
           {rows.map(([label, value]) => (

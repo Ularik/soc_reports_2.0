@@ -174,6 +174,8 @@ python -m app.migrate --drop-django-tables
 | `GET /api/reports/{id}` | карточка |
 | `GET /api/reports/{id}/pdf` | PDF + отправка в cert.gov.kg (кроме отчётов инцидентов, созданных напрямую) |
 | `POST /api/reports/{id}/send/database-gov`, `/send/cert-gov` | отправить отчёт в базу киберугроз / cert.gov.kg вручную (повторно — безопасно) |
+| `GET /api/database-gov/ioc-options`, `POST /api/database-gov/ioc` | справочники IOC сервиса / новый IOC в базе киберугроз: `ioc_type`, `value`, `threat_type`, `severity`, `source`, `comment`, `first_seen`, `last_seen` → `{notices}` |
+| `POST /api/database-gov/threat-list` | новая запись threat-list в базе киберугроз: `cve`, `product`, `cvss`, `exploitation`, `description`, `response_measures` → `{notices}` |
 | `GET/POST /api/incidents` | список / создание инцидента напрямую: только ключевые поля (организация, дата, IP, порт, тип атаки, средство, критичность, название, теги) и атрибуты; отчёт не создаётся, ничего не отправляется |
 | `GET /api/incidents/similar?source_ip=&exclude=` | инциденты, где IP уже встречался (источником или назначением) — проверка перед созданием |
 | `GET /api/incidents/{id}` | карточка: атрибуты, галочки полей, отчёты, корреляции |

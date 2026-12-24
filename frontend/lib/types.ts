@@ -77,6 +77,18 @@ export interface Report {
   cert_gov_sent_at: string | null;
 }
 
+/** POST /database-gov/threat-list, /database-gov/ioc */
+export interface DatabaseGovSendResult {
+  notices: Notice[];
+}
+
+/** GET /database-gov/ioc-options — справочники сервиса для формы IOC */
+export interface IocOptions {
+  ioc_types: { name: string; value_format: string }[];
+  threat_types: { name: string; description: string }[];
+  severities: { value: string; label: string }[];
+}
+
 /** POST /reports/{id}/send/... */
 export interface ReportSendResult {
   report: Report;

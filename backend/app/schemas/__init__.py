@@ -1,6 +1,7 @@
 """Pydantic-схемы запросов и ответов API."""
 from app.schemas.analytics import ChartData, IpCountItem, IpCountry, IpCounts, StatReport, StatReportUser
 from app.schemas.common import DetectionTool, Notice, ORMModel, RiskLevel
+from app.schemas.database_gov import DatabaseGovSendResult, IocEntryIn, IocOptions, ThreatListEntryIn
 from app.schemas.incident import (
     AttributeTypeOut,
     AttributeTypesIn,
@@ -48,7 +49,8 @@ from app.schemas.user import LoginIn, UserCreateIn, UserOut, UserShort
 __all__ = [
     'AbuseIpCheck', 'AttributeTypeOut', 'AttributeTypesIn', 'CorrelatedIncident', 'CorrelationMatch', 'IncidentDetail',
     'IncidentListItem', 'IncidentOut', 'IncidentPage', 'IncidentShort', 'IncidentStatus', 'IncidentTagsIn',
-    'IncidentUpdate', 'TagOut',
+    'IncidentUpdate', 'TagOut', 'ThreatListEntryIn', 'DatabaseGovSendResult',
+    'IocEntryIn', 'IocOptions',
     'ChartData', 'DetectionTool', 'DetectionToolOption', 'HealthOut', 'IpCountItem', 'IpCountry', 'IpCounts',
     'LoginIn', 'MetaOut', 'MonthlyRow', 'Notice', 'ORMModel', 'OrganizationIn', 'OrganizationOut',
     'PriorityUpdate', 'PriorityUpdateIn', 'PriorityUpdateResult', 'ReportCreate', 'ReportCreated',

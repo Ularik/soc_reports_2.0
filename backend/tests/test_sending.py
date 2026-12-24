@@ -1,4 +1,5 @@
 """Инцидент напрямую (без автоотправки) и отправка отчёта во внешние сервисы кнопкой."""
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -30,15 +31,23 @@ def services(monkeypatch):
     }.items():
         monkeypatch.setattr(settings, name, value)
 
-    state = SimpleNamespace(calls=[], fail_cert=False)
+    state = SimpleNamespace(calls=[], bodies={}, fail_cert=False)
 
     def handle(request: httpx.Request):
         path = request.url.path
         state.calls.append((request.url.host, path))
+        if request.headers.get('content-type') == 'application/json':
+            state.bodies.setdefault(path, []).append(json.loads(request.content))
         if path == '/api/token/pair':
             return httpx.Response(200, json={'access': 'jwt'})
         if path == '/api/router/report-create':
             return httpx.Response(500, text='boom') if state.fail_cert else httpx.Response(201, json={})
+        if path == '/api/cti/ioc-options':
+            return httpx.Response(200, json={
+                'ioc_types': [{'name': 'IPv4', 'value_format': 'ipv4'}, {'name': 'domain', 'value_format': 'domain'}],
+                'threat_types': [{'name': 'zgrab', 'description': 'Сканер'}],
+                'severities': [{'value': 'low', 'label': 'Низкая'}, {'value': 'high', 'label': 'Высокая'}],
+            })
         if path.startswith('/api/cti/'):
             return httpx.Response(201, json={})
         return httpx.Response(404)
@@ -206,3 +215,78 @@ async def test_report_can_always_be_made_from_incident(auth_client, db, org, ser
         'auto_send': False, 'attributes': [{'type': 'comment', 'value': 'Сканирование'}]})
     assert response.status_code == 201, response.text
     assert [a['label'] for a in response.json()['report']['attributes']] == ['Комментарий']
+
+
+async def test_send_by_button_takes_abuseipdb_from_incident(auth_client, org, services):
+    """Проверку AbuseIPDB добавили в карточке инцидента после отчёта — её данные уходят в black-list-ip."""
+    incident = (await create_incident(auth_client, organization_id=org.id))['incident']
+    report = (await add_report(auth_client, incident))['report']
+    for type_, value in (('abuse-score', '87'), ('abuse-reports', '12 жалоб от 5 источников за 90 дн.')):
+        response = await auth_client.post(f"/api/incidents/{incident['id']}/attributes",
+                                          json={'type': type_, 'value': value})
+        assert response.status_code in (200, 201), response.text
+
+    await auth_client.post(f"/api/reports/{report['id']}/send/database-gov")
+    [body] = services.bodies['/api/cti/black-list-ip']
+    assert (body['country_source'], body['abuse_confidence'], body['abuse_reports']) == ('RU', 87, 12)
+
+
+async def test_threat_list_entry(auth_client, services):
+    entry = {'cve': ' cve 2021 41773 ', 'product': 'Apache HTTP Server', 'cvss': '7.5', 'exploitation': '',
+             'description': ' Обход пути ', 'response_measures': 'Обновить'}
+    response = await auth_client.post('/api/database-gov/threat-list', json=entry)
+    assert response.status_code == 200, response.text
+    assert response.json()['notices'][0]['level'] == 'success'
+    # CVE нормализован, CVSS — числом, пустая эксплуатация не передаётся
+    assert services.bodies['/api/cti/threat-list'] == [{
+        'cve': 'CVE-2021-41773', 'product': 'Apache HTTP Server', 'cvss': 7.5,
+        'description': 'Обход пути', 'response_measures': 'Обновить'}]
+
+
+@pytest.mark.parametrize('changes', [
+    {'description': '  '}, {'cvss': 11}, {'cvss': 7.55}, {'cve': 'CVE-2021-1 CVE-2021-2'}, {'response_measures': None},
+])
+async def test_threat_list_entry_validation(auth_client, services, changes):
+    entry = {'cve': 'CVE-2021-41773', 'description': 'Обход пути', 'response_measures': 'Обновить', **changes}
+    assert (await auth_client.post('/api/database-gov/threat-list', json=entry)).status_code == 422
+    assert services.calls == []
+
+
+async def test_threat_list_entry_not_configured(auth_client):
+    body = (await auth_client.post('/api/database-gov/threat-list',
+                                   json={'description': 'a', 'response_measures': 'b'})).json()
+    assert body['notices'][0]['level'] == 'error' and 'DATABASE_GOV_API_URL' in body['notices'][0]['text']
+
+
+async def test_ioc_options(auth_client, services):
+    response = await auth_client.get('/api/database-gov/ioc-options')
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [t['name'] for t in body['ioc_types']] == ['IPv4', 'domain']
+    assert body['threat_types'] == [{'name': 'zgrab', 'description': 'Сканер'}]
+
+
+async def test_ioc_options_not_configured(auth_client):
+    assert (await auth_client.get('/api/database-gov/ioc-options')).status_code == 503
+
+
+async def test_ioc_entry(auth_client, services):
+    response = await auth_client.post('/api/database-gov/ioc', json={
+        'ioc_type': 'IPv4', 'value': ' 10.0.0.1 ', 'threat_type': '', 'severity': 'high', 'source': 'SOC',
+        'comment': 'Path traversal', 'first_seen': '2026/12/11 02:44:25', 'last_seen': '2026-12-11T03:00:00Z'})
+    assert response.status_code == 200, response.text
+    assert response.json()['notices'][0]['level'] == 'success'
+    # даты (в тестах TIME_ZONE=UTC) — по Бишкеку без пояса; пустой тип угрозы не передаётся
+    assert services.bodies['/api/cti/ioc-list'] == [{
+        'ioc_type': 'IPv4', 'value': '10.0.0.1', 'severity': 'high', 'source': 'SOC', 'comment': 'Path traversal',
+        'first_seen': '2026-12-11T08:44:25', 'last_seen': '2026-12-11T09:00:00'}]
+
+
+@pytest.mark.parametrize('changes', [
+    {'severity': 'Высокая'}, {'value': '  '}, {'first_seen': 'вчера'},
+    {'first_seen': '2026/12/11 10:00:00', 'last_seen': '2026/12/11 09:00:00'},
+])
+async def test_ioc_entry_validation(auth_client, services, changes):
+    entry = {'ioc_type': 'IPv4', 'value': '10.0.0.1', 'severity': 'high', **changes}
+    assert (await auth_client.post('/api/database-gov/ioc', json=entry)).status_code == 422
+    assert services.calls == []

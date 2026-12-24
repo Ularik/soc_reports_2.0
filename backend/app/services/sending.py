@@ -34,8 +34,11 @@ async def send_to_database_gov(reports: ReportRepository, report: Report, *, man
     if manual and not database_gov.is_configured():
         return [Notice(level='error', text='База киберугроз: интеграция не настроена (DATABASE_GOV_API_URL)')]
 
+    # страна и данные AbuseIPDB, которых нет в отчёте, берутся из его инцидента
+    incident_attributes = (await IncidentRepository(reports.session).attributes_of(report.incident_id)
+                           if report.incident_id else ())
     ip_notices, cti_notices = await asyncio.gather(
-        database_gov.send_black_list_ip(report), database_gov.send_report_cti(report))
+        database_gov.send_black_list_ip(report, incident_attributes), database_gov.send_report_cti(report))
     notices = [*ip_notices, *cti_notices]
     if succeeded(notices):
         await reports.update(report, {'database_gov_sent_at': now_utc()})

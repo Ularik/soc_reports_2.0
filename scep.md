@@ -244,13 +244,27 @@ frontend/
 Пустой URL выключает интеграцию (при ручной отправке — ошибка «не настроена»).
 
 **«Единая база киберугроз»** (`services/database_gov.py`): JWT через `POST /api/token/pair`, затем
-- `POST /api/cti/black-list-ip` — `{ip_source, country_source, attack_date}`; нужна страна (первый атрибут
-  `country` отчёта);
-- `POST /api/cti/threat-list` — по записи на каждый атрибут `vulnerability`: `{cve, signature, description,
-  response_measures}`; сигнатура — атрибуты `payload` (построчно), если их нет — `data`;
-  `description` и `response_measures` — комментарий отчёта (без комментария запись не создаётся).
+- `POST /api/cti/black-list-ip` — `{ip_source, country_source, attack_date, abuse_confidence?, abuse_reports?}`;
+  нужна страна (первый атрибут `country`) кодом ISO 3166-1 alpha-2: код уходит как есть, название
+  переводится в код по справочнику сервиса `GET /api/cti/countries` (не распознано — IP не отправляется).
+  `abuse_confidence`/`abuse_reports` — из атрибутов `abuse-score`/`abuse-reports`, если они есть.
+  Страна и данные AbuseIPDB, которых нет в отчёте, берутся из атрибутов его инцидента;
+- `POST /api/cti/threat-list` — по записи на каждый атрибут `vulnerability`: `{cve, description,
+  response_measures}` (без продукта); `description` и `response_measures` — комментарий отчёта
+  (без комментария запись не создаётся). Запись уникальна по паре CVE + продукт.
 IP и CVE отправляются параллельно. 201 — создано, 200 — обновлено, повтор безопасен.
 Успех пишется в `database_gov_sent_at`.
+
+Запись threat-list с продуктом, CVSS и эксплуатацией создаётся вручную — карточка «База CVE: новая запись»
+на страницах отчёта и инцидента, `POST /api/database-gov/threat-list`
+`{cve?, product?, cvss?, exploitation?, description, response_measures}` (к `database_gov_sent_at` не относится).
+
+IOC создаётся так же вручную — карточка «База IOC: новый индикатор»: `GET /api/database-gov/ioc-options`
+(справочники сервиса `GET /api/cti/ioc-options` — типы IOC, типы угроз, критичность; пополняются в админке
+сервиса) и `POST /api/database-gov/ioc` → `POST /api/cti/ioc-list`
+`{ioc_type, value, threat_type?, severity, source?, comment, first_seen?, last_seen?}`. Значение предлагается
+из IP источника и атрибутов `domain`/`hostname`/`url`/хэшей, критичность — из критичности инцидента/отчёта,
+даты — его первое/последнее обнаружение (уходят по Бишкеку без пояса). IOC уникален по паре тип + значение.
 
 **cert.gov.kg** (`services/cert_gov.py`): JWT через `/api/token/pair`, затем
 `POST /api/router/report-create` (multipart: `body` JSON `{username, organization: name_en, name: attack_type}`

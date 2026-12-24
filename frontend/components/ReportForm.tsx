@@ -37,7 +37,7 @@ const EMPTY = {
   risk_assessment: 'Низкая',
 };
 
-// страна нужна базе киберугроз (IP без страны не отправляется), CVE и комментарий — базе сигнатур
+// страна нужна базе киберугроз (IP без страны не отправляется), CVE и комментарий — базе CVE
 const initialRows = (): AttributeRow[] => [
   newAttributeRow('country'), newAttributeRow('vulnerability'), newAttributeRow('comment'),
 ];
@@ -313,7 +313,7 @@ export default function ReportForm({ incident }: { incident?: IncidentDetail }) 
           <AttributeRows rows={rows} onChange={setRows}
                          hint={'Комментарий (описание атаки и реагирование), Data, страна, CVE, хост, payload, URL, хэши… '
                                + 'Все необязательны. Несколько CVE можно ввести в одну строку через запятую. В базу '
-                               + 'сигнатур уходят CVE с комментарием и payload (или Data). Пустые строки не сохраняются.'} />
+                               + 'CVE уходят CVE с комментарием. Пустые строки не сохраняются.'} />
 
           <div className="span-2 center">
             <button type="submit" className="btn btn-primary btn-wide" disabled={saving}>

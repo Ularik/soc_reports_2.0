@@ -18,6 +18,8 @@ import CorrelationList from '@/components/CorrelationList';
 import IncidentAttributesCard from '@/components/IncidentAttributesCard';
 import SendActions from '@/components/SendActions';
 import TagInput from '@/components/TagInput';
+import IocCard, { iocCandidates } from '@/components/IocCard';
+import ThreatListCard from '@/components/ThreatListCard';
 
 export default function IncidentDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -281,6 +283,14 @@ export default function IncidentDetailPage() {
 
           <IncidentAttributesCard incidentId={incident.id} sourceIp={incident.source_ip} attributes={incident.attributes}
                                   types={attributeTypes} onChange={attributesChanged} />
+
+          <ThreatListCard
+            cves={incident.attributes.filter((a) => a.type === 'vulnerability').map((a) => a.value)}
+            comment={incident.reports[0]?.comment ?? ''}
+          />
+
+          <IocCard candidates={iocCandidates(incident.source_ip, incident.attributes)} risk={incident.severity}
+                   comment={incident.attack_type ?? ''} firstSeen={incident.first_seen} lastSeen={incident.last_seen} />
 
           <section className="card">
             <div className="card-header row-between">

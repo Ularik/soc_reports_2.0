@@ -9,7 +9,7 @@ import pytest
 from app.config import settings
 from app.models import Report, ReportAttribute
 from app.services import database_gov
-from app.services.database_gov import send_black_list_ip, send_report_cti
+from app.services.database_gov import send_black_list_ip, send_report_cti, send_threat_entry
 
 BASE_URL = 'https://base.example.test'
 TOKEN = 'jwt-token'
@@ -35,9 +35,14 @@ def gov(monkeypatch):
     monkeypatch.setattr(settings, 'database_gov_api_url', BASE_URL + '/')
     monkeypatch.setattr(settings, 'database_gov_username', 'soc@example.test')
     monkeypatch.setattr(settings, 'database_gov_password', 'secret')
+    # справочник стран кэшируется в модуле — у каждого теста свой
+    monkeypatch.setattr(database_gov, '_country_codes', None)
 
     state = SimpleNamespace(calls=[], handlers={
         '/api/token/pair': lambda r: httpx.Response(200, json={'access': TOKEN, 'refresh': 'r'}),
+        '/api/cti/countries': lambda r: httpx.Response(200, json=[
+            {'code': 'RU', 'name': 'Россия'}, {'code': 'KG', 'name': 'Киргизия'}, {'code': 'ZZ', 'name': 'Неизвестна'},
+        ]),
     })
 
     def handle(request: httpx.Request):
@@ -132,7 +137,6 @@ async def test_report_cti_sends_each_cve(gov):
     assert sorted(b['cve'] for b in sent) == ['CVE-2021-41773', 'CVE-2021-42013']
     assert sent[0] == {
         'cve': sent[0]['cve'],
-        'signature': 'GET /cgi-bin/.%2e/.%2e/etc/passwd',
         # описание и меры реагирования — комментарий отчёта
         'description': 'Попытка эксплуатации',
         'response_measures': 'Попытка эксплуатации',
@@ -140,8 +144,8 @@ async def test_report_cti_sends_each_cve(gov):
     assert all(r.headers['Authorization'] == f'Bearer {TOKEN}'
                for r in gov.calls if r.url.path == '/api/cti/threat-list')
     texts = [(n.level, n.text) for n in notices]
-    assert ('success', 'База сигнатур: созданы записи: CVE-2021-41773') in texts
-    assert ('success', 'База сигнатур: уже были в базе, записи обновлены: CVE-2021-42013') in texts
+    assert ('success', 'База CVE: созданы записи: CVE-2021-41773') in texts
+    assert ('success', 'База CVE: уже были в базе, записи обновлены: CVE-2021-42013') in texts
 
 
 async def test_report_cti_partial_failure(gov):
@@ -151,7 +155,7 @@ async def test_report_cti_partial_failure(gov):
 
     notices = await send_report_cti(make_report(cves=('CVE-2021-41773', 'CVE-2021-42013')))
     levels = {n.text: n.level for n in notices}
-    assert levels['База сигнатур: созданы записи: CVE-2021-41773'] == 'success'
+    assert levels['База CVE: созданы записи: CVE-2021-41773'] == 'success'
     assert any(level == 'error' and 'CVE-2021-42013' in text for text, level in levels.items())
 
 
@@ -162,8 +166,105 @@ async def test_report_cti_without_cve_or_required_fields(gov):
     assert gov.calls == []
 
 
-async def test_report_cti_signature_from_payload_attributes(gov):
+async def test_report_cti_does_not_send_payload(gov):
+    """Поля signature в сервисе больше нет — payload в threat-list не уходит."""
     gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(201, json={})
-    await send_report_cti(make_report(payloads=('GET /a', 'GET /b')))
+    await send_report_cti(make_report(payloads=('GET /a',)))
     [body] = bodies(gov, '/api/cti/threat-list')
-    assert body['signature'] == 'GET /a\nGET /b'
+    assert set(body) == {'cve', 'description', 'response_measures'}
+
+
+def with_attributes(report, *pairs):
+    report.attributes += [ReportAttribute(type=t, value=v, value_normalized=v.lower()) for t, v in pairs]
+    return report
+
+
+async def test_black_list_ip_sends_abuseipdb_data(gov):
+    gov.handlers['/api/cti/black-list-ip'] = lambda r: httpx.Response(201, json={})
+    report = with_attributes(make_report(country='kg'),
+                             ('abuse-score', '87'), ('abuse-reports', '12 жалоб от 5 источников за 90 дн.'))
+    await send_black_list_ip(report)
+    [body] = bodies(gov, '/api/cti/black-list-ip')
+    assert body['country_source'] == 'KG'
+    assert body['abuse_confidence'] == 87 and body['abuse_reports'] == 12
+    # код страны не ищется в справочнике
+    assert '/api/cti/countries' not in [r.url.path for r in gov.calls]
+
+
+async def test_black_list_ip_without_abuseipdb_data(gov):
+    gov.handlers['/api/cti/black-list-ip'] = lambda r: httpx.Response(201, json={})
+    await send_black_list_ip(make_report())
+    [body] = bodies(gov, '/api/cti/black-list-ip')
+    assert 'abuse_confidence' not in body and 'abuse_reports' not in body
+
+
+async def test_black_list_ip_takes_missing_values_from_incident(gov):
+    gov.handlers['/api/cti/black-list-ip'] = lambda r: httpx.Response(201, json={})
+    incident_attributes = [SimpleNamespace(type=t, value=v) for t, v in (
+        ('country', 'DE'), ('abuse-score', '100'), ('abuse-reports', '3 жалоб от 1 источников за 90 дн.'))]
+    # страна отчёта важнее страны инцидента; данных AbuseIPDB в отчёте нет — берутся из инцидента
+    await send_black_list_ip(make_report(country='RU'), incident_attributes)
+    [body] = bodies(gov, '/api/cti/black-list-ip')
+    assert (body['country_source'], body['abuse_confidence'], body['abuse_reports']) == ('RU', 100, 3)
+
+
+async def test_black_list_ip_country_name_to_code(gov):
+    gov.handlers['/api/cti/black-list-ip'] = lambda r: httpx.Response(201, json={})
+    await send_black_list_ip(make_report(country='  россия '))
+    await send_black_list_ip(make_report(country='Киргизия'))
+    assert [b['country_source'] for b in bodies(gov, '/api/cti/black-list-ip')] == ['RU', 'KG']
+    # справочник загружен один раз
+    assert [r.url.path for r in gov.calls].count('/api/cti/countries') == 1
+
+
+async def test_black_list_ip_unknown_country_is_not_sent(gov):
+    notices = await send_black_list_ip(make_report(country='Атлантида'))
+    assert notices[0].level == 'warning' and 'Атлантида' in notices[0].text
+    assert bodies(gov, '/api/cti/black-list-ip') == []
+
+
+async def test_threat_entry(gov):
+    gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(201, json={})
+    entry = {'cve': 'CVE-2021-41773', 'product': 'Apache HTTP Server 2.4.49', 'cvss': 7.5,
+             'exploitation': 'Активно эксплуатируется', 'description': 'Обход пути', 'response_measures': 'Обновить'}
+    notice = await send_threat_entry(entry)
+    assert bodies(gov, '/api/cti/threat-list') == [entry]
+    assert notice.level == 'success' and 'CVE-2021-41773 / Apache HTTP Server 2.4.49 создана' in notice.text
+
+    gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(200, json={})
+    assert 'обновлена' in (await send_threat_entry(entry)).text
+
+    gov.handlers['/api/cti/threat-list'] = lambda r: httpx.Response(403, json={'detail': 'нет организации'})
+    notice = await send_threat_entry(entry)
+    assert notice.level == 'error' and 'HTTP 403: нет организации' in notice.text
+
+
+async def test_ioc_options(gov):
+    gov.handlers['/api/cti/ioc-options'] = lambda r: httpx.Response(200, json={
+        'ioc_types': [{'name': 'IPv4', 'value_format': 'ipv4'}],
+        'threat_types': [{'name': 'zgrab', 'description': ''}],
+        'severities': [{'value': 'high', 'label': 'Высокая'}],
+    })
+    options = await database_gov.ioc_options()
+    assert options['ioc_types'] == [{'name': 'IPv4', 'value_format': 'ipv4'}]
+    assert gov.calls[-1].method == 'GET' and gov.calls[-1].headers['Authorization'] == f'Bearer {TOKEN}'
+
+    gov.handlers['/api/cti/ioc-options'] = lambda r: httpx.Response(200, json={'unexpected': True})
+    with pytest.raises(database_gov.DatabaseGovError, match='формат'):
+        await database_gov.ioc_options()
+
+
+async def test_send_ioc(gov):
+    entry = {'ioc_type': 'IPv4', 'value': '10.0.0.1', 'severity': 'high', 'comment': ''}
+    gov.handlers['/api/cti/ioc-list'] = lambda r: httpx.Response(201, json={})
+    notice = await database_gov.send_ioc(entry)
+    assert bodies(gov, '/api/cti/ioc-list') == [entry]
+    assert (notice.level, notice.text) == ('success', 'База IOC: IPv4 10.0.0.1 добавлен')
+
+    gov.handlers['/api/cti/ioc-list'] = lambda r: httpx.Response(200, json={})
+    assert 'обновлена' in (await database_gov.send_ioc(entry)).text
+
+    gov.handlers['/api/cti/ioc-list'] = lambda r: httpx.Response(
+        422, json={'detail': {'value': ['Некорректный IPv4-адрес']}})
+    notice = await database_gov.send_ioc(entry)
+    assert notice.level == 'error' and 'value: Некорректный IPv4-адрес' in notice.text
