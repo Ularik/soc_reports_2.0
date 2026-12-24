@@ -94,14 +94,12 @@ export default function ReportDetailPage() {
           )}
         </div>
       </div>
-      <div className="card">
-        <div className="card-header row-between">
-          <span>Отправка во внешние сервисы</span>
+      <div className="send-panel">
+        <div className="send-panel-title">
+          <strong>Отправить во внешние сервисы</strong>
           {!report.auto_send && <span className="hint">Отчёт инцидента, созданного напрямую: отправляется только вручную</span>}
         </div>
-        <div className="card-body">
-          <SendActions report={report} onSent={setReport} />
-        </div>
+        <SendActions report={report} onSent={setReport} prominent />
       </div>
       <ThreatListCard cves={values('vulnerability')} comment={values('comment').join('\n\n')} />
       <IocCard candidates={iocCandidates(report.source_ip, report.attributes)} risk={report.risk_assessment}

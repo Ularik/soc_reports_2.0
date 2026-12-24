@@ -21,10 +21,13 @@ export default function SendActions({
   report,
   onSent,
   compact = false,
+  prominent = false,
 }: {
   report: SendState;
   onSent: (report: Report) => void;
   compact?: boolean;
+  /** крупные кнопки; ещё не отправленное — основным цветом */
+  prominent?: boolean;
 }) {
   const { meta, notify } = useApp();
   const [busy, setBusy] = useState<string | null>(null);
@@ -51,7 +54,7 @@ export default function SendActions({
           <div key={t.key} className="send-row">
             <button
               type="button"
-              className="btn btn-outline btn-sm"
+              className={prominent ? `btn ${sentAt ? 'btn-outline' : 'btn-primary'}` : 'btn btn-outline btn-sm'}
               disabled={busy !== null}
               title={`${t.hint}. ${sentAt ? 'Отправить повторно (запись обновится)' : 'Отправить'}`}
               onClick={() => send(t.key)}

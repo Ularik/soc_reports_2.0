@@ -493,6 +493,31 @@ textarea.input {
   gap: 0.3rem;
 }
 
+/* панель отправки на странице отчёта: сразу под заголовком и остаётся видна при прокрутке */
+.send-panel {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--primary);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.send-panel-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
 .send-row {
   display: flex;
   align-items: center;
